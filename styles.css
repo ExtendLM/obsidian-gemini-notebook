@@ -23,6 +23,16 @@
   gap: var(--size-4-2);
   /* The sidebar's own width decides what a narrow layout is, whatever the window's size. */
   container-type: inline-size;
+  /* Only when the window is too short even for the smallest layout does the sidebar scroll as a whole. */
+  overflow-y: auto;
+}
+
+.extendlm-chat-header,
+.extendlm-status,
+.extendlm-tabs,
+.extendlm-kinds,
+.extendlm-footer {
+  flex: none;
 }
 
 .extendlm-chat-header {
@@ -36,6 +46,17 @@
   min-width: 0;
   justify-content: space-between;
   gap: var(--size-4-1);
+}
+
+/* Says what the box is, so that it reads as the place to switch notebooks. */
+.extendlm-notebook-caption {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.extendlm-notebook-caption.is-hidden {
+  display: none;
 }
 
 .extendlm-notebook-label {
@@ -110,35 +131,77 @@
   color: var(--text-error);
 }
 
-.extendlm-section.is-hidden {
-  display: none;
-}
-
-.extendlm-section-header {
+/* Three tabs; the chosen one takes the rest of the sidebar's height. Its actions sit at the end of the bar and
+   move to a line of their own when the sidebar is narrow. */
+.extendlm-tabs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--size-4-1);
-  padding: var(--size-2-1) 0;
-  cursor: pointer;
-  font-weight: var(--font-semibold);
-  font-size: var(--font-ui-small);
+  gap: var(--size-2-2);
+  border-bottom: 1px solid var(--background-modifier-border);
 }
 
-.extendlm-chevron {
+.extendlm-tabs.is-hidden,
+.extendlm-pane.is-hidden {
+  display: none;
+}
+
+button.extendlm-tab {
   display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  height: auto;
+  margin-bottom: -1px;
+  padding: var(--size-4-1) var(--size-4-2);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
   color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
 }
 
-.extendlm-section-title {
-  flex: none;
+button.extendlm-tab:hover {
+  background: none;
+  box-shadow: none;
+  color: var(--text-normal);
 }
 
-.extendlm-section-actions {
+button.extendlm-tab.is-active {
+  border-bottom-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+
+.extendlm-tabs-actions {
   display: flex;
   align-items: center;
   gap: var(--size-2-1);
-  margin-left: auto;
+  margin-inline-start: auto;
+  padding: var(--size-2-1) 0;
+}
+
+.extendlm-pane {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  min-height: 9em;
+}
+
+.extendlm-list-hint {
+  margin-top: var(--size-4-2);
+}
+
+/* A tab's list fills the tab and scrolls inside it. */
+.extendlm-pane-body {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--size-2-1);
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .extendlm-small-button {
@@ -167,7 +230,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--size-2-2);
-  padding: var(--size-2-1) 0 var(--size-4-1);
 }
 
 .extendlm-kind {
@@ -186,9 +248,9 @@
   white-space: nowrap;
 }
 
-/* In a narrow sidebar the section buttons keep their icons and tooltips and drop the words. */
+/* In a narrow sidebar the tab's buttons keep their icons and tooltips and drop the words. */
 @container (max-width: 340px) {
-  .extendlm-section-actions .extendlm-small-button > span:not(.extendlm-button-icon) {
+  .extendlm-tabs-actions .extendlm-small-button > span:not(.extendlm-button-icon) {
     display: none;
   }
 }
@@ -201,15 +263,6 @@
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-normal);
   white-space: nowrap;
-}
-
-.extendlm-section-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-2-1);
-  max-height: 30vh;
-  overflow-y: auto;
-  padding: 0 0 var(--size-4-1) var(--size-4-3);
 }
 
 .extendlm-source {
@@ -269,8 +322,20 @@
   width: 100%;
 }
 
+/* A setting whose control sits under its label, across the dialog's width. */
+.extendlm-wide-setting {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--size-4-2);
+}
+
+.extendlm-wide-setting .setting-item-control {
+  width: 100%;
+}
+
+/* The conversation takes the chat tab's height above the question box, and scrolls inside. */
 .extendlm-feed {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   display: flex;

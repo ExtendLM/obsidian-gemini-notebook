@@ -417,7 +417,6 @@ export default class ExtendLMPlugin extends Plugin {
         const confirmed = await confirm(this.app, {
           title: t("send_confirm_title"),
           text: t(kind === "note" ? "send_confirm_text_notes" : "send_confirm_text", { count: wanted.length, notebook: name }),
-          detail: t("send_confirm_actions"),
           confirmLabel: t("send_confirm_button"),
         });
         if (!confirmed) return;

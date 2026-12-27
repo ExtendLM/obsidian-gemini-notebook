@@ -5,7 +5,6 @@ import { t } from "../i18n";
 interface ConfirmOptions {
   title: string;
   text: string;
-  detail?: string;
   confirmLabel: string;
 }
 
@@ -23,7 +22,6 @@ class ConfirmModal extends Modal {
   override onOpen(): void {
     this.setTitle(this.options.title);
     this.contentEl.createEl("p", { text: this.options.text });
-    if (this.options.detail) this.contentEl.createEl("p", { text: this.options.detail, cls: "extendlm-muted" });
     new Setting(this.contentEl)
       .addButton((button) =>
         button

@@ -13,6 +13,7 @@ export interface FakeServer {
     artifactChecksBeforeReady: number;
     failGeneration: boolean;
     questions: { notebook_id: string; question: string; conversation_id: string | null; source_ids: string[] | null }[];
+    answers: Record<string, { answer: string; citations: { source: string; text: string }[] }>;
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;
     requests: { method: string; name: string }[];

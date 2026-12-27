@@ -59,6 +59,7 @@ export class GenerateModal extends Modal {
     new Setting(el)
       .setName(t("generate_prompt"))
       .setDesc(t("generate_prompt_desc"))
+      .setClass("extendlm-wide-setting")
       .addTextArea((area) => {
         area.setValue(this.prompt).onChange((value) => (this.prompt = value));
         area.inputEl.rows = 3;

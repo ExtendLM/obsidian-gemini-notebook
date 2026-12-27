@@ -1,5 +1,6 @@
-// The sidebar: the notebook in use, the status of the way to the browser, the notebook's sources and Studio
-// items, and a chat with it that can bring the open note and other files along.
+// The sidebar: the notebook in use, the status of the way to the browser, and three tabs that each take the
+// rest of its height: the notebook's sources, a chat with it that can bring the open note and other files
+// along, and its Studio items.
 
 import { ItemView, MarkdownRenderer, MarkdownView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
 
@@ -23,6 +24,9 @@ const STATUS_CHECK_MS = 60_000;
 /** What a plugin change touched, so only that part of the sidebar reads the server again. */
 export type RefreshScope = "sources" | "studio";
 
+/** In Gemini Notebook's own order. */
+type SidebarTab = "sources" | "chat" | "studio";
+
 interface Turn {
   question: string;
   bodyEl: HTMLElement;
@@ -39,10 +43,14 @@ export class ChatView extends ItemView {
   private contextFiles: TFile[] = [];
 
   private notebookButton: HTMLButtonElement | null = null;
+  private notebookCaptionEl: HTMLElement | null = null;
   private notebookLabelEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
   private sourcesPanel: SourcesPanel | null = null;
   private studioPanel: StudioPanel | null = null;
+  private tab: SidebarTab = "chat";
+  private tabsEl: HTMLElement | null = null;
+  private chatPaneEl: HTMLElement | null = null;
   private feedEl: HTMLElement | null = null;
   private chipsEl: HTMLElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
@@ -75,6 +83,7 @@ export class ChatView extends ItemView {
     const header = root.createDiv({ cls: "extendlm-chat-header" });
     // The notebook in use reads as a selector; the "+" next to it makes a new notebook.
     this.notebookButton = header.createEl("button", { cls: "extendlm-notebook-button", attr: { "aria-label": t("command_choose_notebook") } });
+    this.notebookCaptionEl = this.notebookButton.createSpan({ cls: "extendlm-notebook-caption", text: t("settings_notebook_name") });
     this.notebookLabelEl = this.notebookButton.createSpan({ cls: "extendlm-notebook-label" });
     setIcon(this.notebookButton.createSpan({ cls: "extendlm-notebook-chevron" }), "chevrons-up-down");
     this.registerDomEvent(this.notebookButton, "click", () => void this.plugin.chooseNotebook().catch((error: unknown) => this.plugin.report(error)));
@@ -83,11 +92,14 @@ export class ChatView extends ItemView {
     this.registerDomEvent(newNotebook, "click", () => void this.plugin.newNotebook().catch((error: unknown) => this.plugin.report(error)));
 
     this.statusEl = root.createDiv({ cls: "extendlm-status" });
-    this.sourcesPanel = new SourcesPanel(root.createDiv({ cls: "extendlm-section" }), this.plugin);
-    this.studioPanel = new StudioPanel(root.createDiv({ cls: "extendlm-section" }), this.plugin);
-    this.feedEl = root.createDiv({ cls: "extendlm-feed" });
+    this.tabsEl = root.createDiv({ cls: "extendlm-tabs", attr: { role: "tablist" } });
+    this.sourcesPanel = new SourcesPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => this.renderTabs());
+    const chatPane = root.createDiv({ cls: "extendlm-pane" });
+    this.chatPaneEl = chatPane;
+    this.studioPanel = new StudioPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => this.renderTabs());
+    this.feedEl = chatPane.createDiv({ cls: "extendlm-feed" });
 
-    const footer = root.createDiv({ cls: "extendlm-footer" });
+    const footer = chatPane.createDiv({ cls: "extendlm-footer" });
     this.chipsEl = footer.createDiv({ cls: "extendlm-chips" });
     const inputRow = footer.createDiv({ cls: "extendlm-input-row" });
     this.inputEl = inputRow.createEl("textarea", { cls: "extendlm-input", attr: { placeholder: t("chat_placeholder"), rows: "2", maxlength: String(QUESTION_MAX_CHARS) } });
@@ -102,9 +114,6 @@ export class ChatView extends ItemView {
       event.preventDefault();
       void this.ask();
     });
-    const newChat = inputRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("chat_new") } });
-    setIcon(newChat, "message-square-plus");
-    this.registerDomEvent(newChat, "click", () => this.newChat());
     this.askButton = inputRow.createEl("button", { cls: "mod-cta extendlm-ask" });
     this.registerDomEvent(this.askButton, "click", () => {
       if (this.abort) this.abort.abort();
@@ -134,11 +143,65 @@ export class ChatView extends ItemView {
       this.restoreChat();
     }
     this.notebookLabelEl?.setText(notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("chat_choose_notebook"));
+    // Without a notebook the button already says "Choose notebook".
+    this.notebookCaptionEl?.toggleClass("is-hidden", !notebook);
     this.renderStatus();
+    // Sources and Studio belong to a notebook: signed out, or without one, there is only the chat.
+    if (!this.hasNotebook()) this.tab = "chat";
     this.sourcesPanel?.refresh(scope === "sources");
     this.studioPanel?.refresh(scope === "studio");
+    this.showTab();
     this.renderChips();
     this.renderControls();
+  }
+
+  // The tabs
+
+  private hasNotebook(): boolean {
+    return this.plugin.session.isSignedIn() && this.plugin.settings.notebook !== undefined;
+  }
+
+  private selectTab(tab: SidebarTab): void {
+    this.tab = tab;
+    this.showTab();
+    if (tab === "chat") this.inputEl?.focus();
+  }
+
+  /** Gives the chosen tab the sidebar's height and hides the other two. */
+  private showTab(): void {
+    this.sourcesPanel?.setActive(this.tab === "sources");
+    this.studioPanel?.setActive(this.tab === "studio");
+    this.chatPaneEl?.toggleClass("is-hidden", this.tab !== "chat");
+    this.renderTabs();
+  }
+
+  /** The tab bar: the three tabs, with the counts that are known, and the chosen tab's actions at its end. */
+  private renderTabs(): void {
+    const el = this.tabsEl;
+    if (!el) return;
+    el.empty();
+    el.toggleClass("is-hidden", !this.hasNotebook());
+    if (!this.hasNotebook()) return;
+    const tab = (id: SidebarTab, label: string, tip: string, count: number | null): void => {
+      const button = el.createEl("button", { cls: "extendlm-tab", attr: { role: "tab", "aria-selected": String(this.tab === id), "aria-label": tip, "data-tab": id } });
+      button.toggleClass("is-active", this.tab === id);
+      button.createSpan({ text: label });
+      if (count !== null) button.createSpan({ cls: "extendlm-badge", text: String(count) });
+      button.addEventListener("click", () => this.selectTab(id));
+    };
+    tab("sources", t("sources_title"), t("sources_show"), this.sourcesPanel?.count() ?? null);
+    tab("chat", t("chat_section"), t("chat_show"), null);
+    tab("studio", t("studio_title"), t("studio_show"), this.studioPanel?.count() ?? null);
+
+    const actions = el.createDiv({ cls: "extendlm-tabs-actions" });
+    if (this.tab === "sources") this.sourcesPanel?.renderActions(actions);
+    else if (this.tab === "studio") this.studioPanel?.renderActions(actions);
+    else {
+      const newChat = actions.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("chat_new") } });
+      setIcon(newChat.createSpan({ cls: "extendlm-button-icon" }), "message-square-plus");
+      newChat.createSpan({ text: t("chat_new") });
+      newChat.addEventListener("click", () => this.newChat());
+    }
   }
 
   renderStatus(): void {
@@ -149,7 +212,7 @@ export class ChatView extends ItemView {
   prefill(text: string): void {
     if (!this.inputEl) return;
     this.inputEl.value = text.slice(0, QUESTION_MAX_CHARS);
-    this.inputEl.focus();
+    this.selectTab("chat");
   }
 
   // The feed

@@ -200,7 +200,7 @@ try {
     await ask("What do my notes say?", 1);
     await ask("And then?", 2);
     return {
-      header: view.querySelector(".extendlm-notebook-button").innerText,
+      header: view.querySelector(".extendlm-notebook-label").innerText,
       answers: [...view.querySelectorAll(".extendlm-answer-text")].map((el) => el.innerText.trim()),
       citations: [...view.querySelectorAll(".extendlm-citation")].map((el) => el.textContent),
       errors: view.querySelectorAll(".extendlm-answer.is-error").length,
@@ -219,16 +219,20 @@ try {
     clearNotices();
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     const status = await wait(() => view.querySelector(".extendlm-status.is-connected .extendlm-status-text")?.innerText);
-    const headers = [...view.querySelectorAll(".extendlm-section-header")];
-    headers[0].click();
+    const tab = (id) => view.querySelector('.extendlm-tab[data-tab="' + id + '"]');
+    const shownPanes = () => [...view.querySelectorAll(".extendlm-pane")].filter((pane) => !pane.classList.contains("is-hidden")).length;
+    tab("sources").click();
     const sources = await wait(() => { const rows = [...view.querySelectorAll(".extendlm-source")]; return rows.length ? rows.map((row) => row.innerText.replace(/\\s+/g, " ").trim()) : null; });
+    const panesOnSources = shownPanes();
     // One source is switched off: the next question is limited to the others.
     view.querySelector(".extendlm-source input").click();
     await sleep(300);
+    tab("chat").click();
     view.querySelector(".extendlm-input").value = "Only some sources?";
     view.querySelector(".extendlm-ask").click();
     await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === 3, 30000);
-    view.querySelector(".extendlm-source input").click();
+    tab("sources").click();
+    (await wait(() => view.querySelector(".extendlm-source input"))).click();
     await sleep(300);
     // A mind map is started from the Studio section and saved once it is ready.
     await plugin.generate({ info: { kind: "mind_map", tool: "generate_mind_map", options: [], promptRequired: false, icon: "git-fork" }, options: {}, prompt: "", language: "en", folder: FOLDER });
@@ -237,9 +241,13 @@ try {
     await plugin.checkStudio();
     const job = plugin.settings.jobs[plugin.settings.jobs.length - 1];
     const saved = job.path ? await app.vault.adapter.read(job.path) : "";
-    headers[1].click();
+    tab("studio").click();
     const artifacts = await wait(() => { const rows = [...view.querySelectorAll(".extendlm-artifact-title")]; return rows.length ? rows.map((row) => row.innerText) : null; });
-    return { status, sources, pendingText, job: { status: job.status, path: job.path }, saved, artifacts };
+    const tabs = [...view.querySelectorAll(".extendlm-tab")].map((button) => button.innerText.replace(/\\s+/g, " ").trim());
+    const kinds = view.querySelectorAll(".extendlm-kind").length;
+    const panesOnStudio = shownPanes();
+    tab("chat").click();
+    return { status, sources, pendingText, job: { status: job.status, path: job.path }, saved, artifacts, tabs, kinds, panes: [panesOnSources, panesOnStudio, shownPanes()] };
   `);
   assert.equal(panels.status, "Connected to your browser");
   assert.equal(panels.sources.length, 3);
@@ -250,7 +258,10 @@ try {
   assert.match(panels.job.path, /^ExtendLM plugin test\/.+\.md$/);
   assert.ok(panels.saved.includes("mindmap") && panels.saved.includes("- First branch"), "the mind map note has no diagram or outline");
   assert.equal(panels.artifacts.length, 1);
-  step("sidebar: status, sources with a switch, a mind map made and saved");
+  assert.deepEqual(panels.tabs, ["Sources 3", "Chat", "Studio 1"]);
+  assert.equal(panels.kinds, 8);
+  assert.deepEqual(panels.panes, [1, 1, 1], "more than one tab's content is shown at a time");
+  step("sidebar: status, tabs, sources with a switch, a mind map made and saved");
 
   const settings = await inObsidian(`
     app.setting.open();

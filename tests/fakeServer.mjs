@@ -86,6 +86,8 @@ export const startFakeServer = async (port = 0) => {
     failGeneration: false,
     exports: {},
     questions: [],
+    // Prepared answers by question, for demos: { answer, citations: [{ source: "<source title>", text }] }.
+    answers: {},
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
     addedTexts: {},
     uploads: {},
@@ -288,6 +290,13 @@ export const startFakeServer = async (port = 0) => {
     const first = target.sources.find((source) => !args.source_ids || args.source_ids.includes(source.id));
     const answer = "Answer to: " + args.question + (first ? " [1]" : "") + ". It rests on the notebook.";
     state.questions.push({ notebook_id: target.id, question: args.question, conversation_id: args.conversation_id || null, source_ids: args.source_ids || null });
+    const prepared = state.answers[args.question];
+    if (prepared) {
+      const citations = prepared.citations.map((citation, index) => ({ index, citation_number: index + 1, source_ids: target.sources.filter((source) => source.title === citation.source).map((source) => source.id), source_start: 0, source_end: citation.text.length, source_text: citation.text, answer_ranges: [] }));
+      return {
+        result: toolOk({ notebook_id: target.id, question: args.question, answer: prepared.answer, conversation_id: args.conversation_id || "conv-" + nextId++, stream_id: null, is_follow_up: !!args.conversation_id, source_ids: citations.flatMap((citation) => citation.source_ids), citations, citation_mappings: [] }),
+      };
+    }
     return {
       // The real server's shape: the data itself as structuredContent.
       result: toolOk({

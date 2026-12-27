@@ -20,9 +20,12 @@ without leaving Obsidian.
 
 ## What it does
 
-Everything lives in one sidebar (the speech-bubble icon in the ribbon): the notebook you work with, a status line,
-the notebook's sources and Studio items, and a chat. Its actions are labelled buttons: **Send note** and
-**Add file** on the Sources line, one button per kind of Studio item, and **@ File** next to the question box.
+Everything lives in one sidebar (the speech-bubble icon in the ribbon). At the top you choose the notebook and see
+whether your browser is connected. Below are three tabs, each using the sidebar's full height: **Sources**,
+**Chat** and **Studio**. Their actions are labelled buttons: **Send note** and **Add file** on the Sources tab, one
+button per kind of item on the Studio tab, and **@ File** next to the question box.
+
+![The sidebar next to a note, on the Chat tab: a question and its answer with citations](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
 
 - **Send notes and files as sources.** The current note, a selection, several files, or a folder's notes. Each
   becomes one source.
@@ -36,9 +39,9 @@ the notebook's sources and Studio items, and a chat. Its actions are labelled bu
 - **Send notes as notes.** The same choices for notes, but each one lands in the notebook's notes list instead of
   its sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
   100,000 characters; send longer ones as sources.
-- **Choose or create a notebook.** Pick the Google account (when you have several) and a notebook, or make a new
-  notebook with the **+** next to the notebook's name.
-- **See and switch sources.** The Sources section lists what is in the notebook. A source you switch off is left
+- **Choose or create a notebook.** The box at the top of the sidebar shows the notebook in use: select it to pick
+  the Google account (when you have several) and another notebook, or make a new one with the **+** next to it.
+- **See and switch sources.** The Sources tab lists what is in the notebook. A source you switch off is left
   out of your questions and of the Studio items you generate.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
   note or copy it.
@@ -50,10 +53,18 @@ the notebook's sources and Studio items, and a chat. Its actions are labelled bu
   infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
   the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
   - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
-  - The Studio section lists the notebook's items: save one into the vault, open the saved file, play audio, or
+  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or
     delete it from the notebook.
 - **Know what is going on.** The status line shows whether you are signed in and whether the extension in your
   browser is connected. When something fails, the message says what happened and what to do.
+
+Sending a note from the file menu, with the Sources tab open in the sidebar:
+
+![A file's menu with "Send to Gemini Notebook as a source" and "as a note"](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/send-menu.png)
+
+The Studio tab, and the dialog one of its buttons opens:
+
+![The dialog for a new Studio item: what to make, its options, instructions, language and folder](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/generate.png)
 - **English, German, Spanish, French and Chinese (Simplified)**, following Obsidian's language.
 
 ## Set up

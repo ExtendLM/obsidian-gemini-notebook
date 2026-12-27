@@ -1,5 +1,5 @@
-// The sidebar's Studio section: the notebook's Studio items with their state, and for each one saving it into
-// the vault, opening the saved file, playing audio, and deleting it. The list is read when the section is opened.
+// The sidebar's Studio tab: a button per kind of item to make, and the notebook's Studio items with their state:
+// save one into the vault, open the saved file, play audio, delete it. The list is read when the tab is first shown.
 
 import { Notice, setIcon, TFile } from "obsidian";
 
@@ -14,8 +14,10 @@ const KIND_LABELS = new Set(["audio", "video", "report", "quiz", "flashcards", "
 export const kindLabel = (kind: string): string => t((KIND_LABELS.has(kind) ? "studio_kind_" + kind : "studio_kind_other") as MessageKey);
 
 export class StudioPanel {
-  private expanded = false;
+  private active = false;
   private artifacts: Artifact[] | null = null;
+  /** The notebook's items changed while the tab was not shown: read them again when it is. */
+  private stale = false;
   private loading = false;
   private problem: unknown = null;
   private notebookId: string | undefined;
@@ -26,9 +28,24 @@ export class StudioPanel {
   constructor(
     private readonly el: HTMLElement,
     private readonly plugin: ExtendLMPlugin,
+    /** Called when the number of items became known or changed, for the count on the tab. */
+    private readonly changed: () => void,
   ) {}
 
-  /** Brings the section up to date; with "reload" the list is read again when the section is open. */
+  /** How many Studio items the notebook has, once the list was read. */
+  count(): number | null {
+    return this.artifacts ? this.artifacts.length : null;
+  }
+
+  /** Shows or hides the tab's content. */
+  setActive(active: boolean): void {
+    if (this.active === active) return;
+    this.active = active;
+    if (active && (!this.artifacts || this.stale) && this.canLoad()) void this.load();
+    else this.render();
+  }
+
+  /** Brings the tab up to date; with "reload" the list is read again, now or when the tab is next shown. */
   refresh(reload = false): void {
     const id = this.plugin.settings.notebook?.id;
     if (id !== this.notebookId) {
@@ -38,13 +55,26 @@ export class StudioPanel {
       this.playing = null;
       reload = true;
     }
-    if (reload && this.expanded && this.plugin.session.isSignedIn() && id !== undefined) void this.load();
+    if (reload && !this.active) this.stale = true;
+    if (reload && this.active && this.canLoad()) void this.load();
     else this.render();
+  }
+
+  /** The tab's action, shown at the end of the tab bar. */
+  renderActions(container: HTMLElement): void {
+    const reload = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("common_refresh") } });
+    setIcon(reload, "refresh-cw");
+    reload.addEventListener("click", () => void this.load().then(() => this.plugin.checkStudio(true)));
+  }
+
+  private canLoad(): boolean {
+    return this.plugin.session.isSignedIn() && this.plugin.settings.notebook !== undefined;
   }
 
   private async load(): Promise<void> {
     if (this.loading) return;
     this.loading = true;
+    this.stale = false;
     this.problem = null;
     this.render();
     try {
@@ -54,6 +84,7 @@ export class StudioPanel {
     } finally {
       this.loading = false;
       this.render();
+      this.changed();
     }
   }
 
@@ -75,6 +106,7 @@ export class StudioPanel {
     } finally {
       this.busy.delete(artifact.id);
       this.render();
+      this.changed();
     }
   }
 
@@ -88,33 +120,10 @@ export class StudioPanel {
   private render(): void {
     const el = this.el;
     el.empty();
-    el.toggleClass("is-hidden", !this.plugin.session.isSignedIn() || this.plugin.settings.notebook === undefined);
+    el.toggleClass("is-hidden", !this.active);
+    if (!this.active) return;
 
-    const header = el.createDiv({ cls: "extendlm-section-header", attr: { role: "button", tabindex: "0", "aria-expanded": String(this.expanded), "aria-label": t("studio_show") } });
-    setIcon(header.createSpan({ cls: "extendlm-chevron" }), this.expanded ? "chevron-down" : "chevron-right");
-    header.createSpan({ cls: "extendlm-section-title", text: t("studio_title") });
-    if (this.artifacts) header.createSpan({ cls: "extendlm-badge", text: String(this.artifacts.length) });
-    const toggle = (): void => {
-      this.expanded = !this.expanded;
-      if (this.expanded && !this.artifacts) void this.load();
-      else this.render();
-    };
-    header.addEventListener("click", toggle);
-    header.addEventListener("keydown", (event) => {
-      if (event.target !== header || (event.key !== "Enter" && event.key !== " ")) return;
-      event.preventDefault();
-      toggle();
-    });
-    const actions = header.createSpan({ cls: "extendlm-section-actions" });
-    const reload = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("common_refresh") } });
-    setIcon(reload, "refresh-cw");
-    reload.addEventListener("click", (event) => {
-      event.stopPropagation();
-      this.expanded = true;
-      void this.load().then(() => this.plugin.checkStudio(true));
-    });
-
-    // One button per kind of item, always in view: a click opens the dialog on that kind.
+    // One button per kind of item: a click opens the dialog on that kind.
     const kinds = el.createDiv({ cls: "extendlm-kinds" });
     for (const info of STUDIO_KINDS) {
       const button = kinds.createEl("button", { cls: "extendlm-kind", attr: { "aria-label": kindLabel(info.kind) } });
@@ -122,9 +131,8 @@ export class StudioPanel {
       button.createSpan({ cls: "extendlm-kind-label", text: t(("studio_short_" + info.kind) as MessageKey) });
       button.addEventListener("click", () => this.plugin.openGenerate(info.kind));
     }
-    if (!this.expanded) return;
 
-    const body = el.createDiv({ cls: "extendlm-section-body" });
+    const body = el.createDiv({ cls: "extendlm-pane-body" });
     if (this.loading) {
       body.createDiv({ cls: "extendlm-muted", text: t("studio_loading") });
       return;
