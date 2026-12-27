@@ -212,7 +212,7 @@ const fr: Record<keyof typeof en, string> = {
   chat_clear_text: "La discussion est effacée de la barre latérale ; cette action est irréversible. Gemini Notebook conserve son propre historique.",
   chat_clear_button: "Effacer et recommencer",
   chat_empty_title: "Interrogez votre notebook",
-  chat_empty: "Les réponses viennent des sources de votre notebook. En bas, vous pouvez joindre la note ouverte ou d’autres fichiers ; en haut, créer un élément Studio.",
+  chat_empty: "Les réponses viennent des sources de votre notebook. En bas, vous pouvez joindre la note ouverte ou d’autres fichiers. Les résumés audio, les rapports et le reste se créent dans l’onglet Studio.",
   chat_placeholder: "Interrogez votre notebook… Tapez @ pour ajouter un fichier.",
   chat_ask: "Demander",
   chat_thinking: "Réflexion…",

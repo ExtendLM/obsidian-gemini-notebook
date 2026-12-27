@@ -210,7 +210,7 @@ const en = {
   chat_clear_text: "This clears the conversation from the sidebar and cannot be undone. Gemini Notebook keeps its own chat history.",
   chat_clear_button: "Clear and start new",
   chat_empty_title: "Ask your notebook",
-  chat_empty: "Answers come from your notebook's sources. Below, you can send the open note or other files along. Above, you can make a Studio item.",
+  chat_empty: "Answers come from your notebook's sources. Below, you can send the open note or other files along. Audio overviews, reports and more are made on the Studio tab.",
   chat_placeholder: "Ask your notebook… Type @ to add a file.",
   chat_ask: "Ask",
   chat_thinking: "Thinking…",

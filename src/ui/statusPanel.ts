@@ -38,6 +38,7 @@ export const renderStatus = (el: HTMLElement, plugin: ExtendLMPlugin): void => {
     const signIn = actions.createEl("button", { cls: "mod-cta", text: t("command_sign_in") });
     signIn.addEventListener("click", () => void plugin.signIn());
     actions.createEl("a", { text: t("chat_get_extension"), href: EXTENSION_URL });
+    actions.createEl("a", { text: t("status_setup_guide"), href: SETUP_GUIDE_URL });
   } else if (connection === "disconnected" || connection === "error") {
     // What exactly is wrong, when it is more specific than the label, and what to do.
     const specific = error ? describeError(error) : "";

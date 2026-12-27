@@ -23,7 +23,8 @@ export const SCOPES = [
 ].join(" ");
 
 export const EXTENSION_URL = "https://extendlm.com";
-export const SETUP_GUIDE_URL = "https://extendlm.com/support/mcp";
+/** The plugin's own page: its "Set up" section walks through installing the extension, enabling MCP and signing in. */
+export const SETUP_GUIDE_URL = "https://github.com/extendLM/obsidian-gemini-notebook#set-up";
 
 export const CHAT_VIEW_TYPE = "extendlm-chat";
 export const SESSION_SECRET_ID = "extendlm-session";

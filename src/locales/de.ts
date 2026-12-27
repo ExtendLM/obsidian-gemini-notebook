@@ -212,7 +212,7 @@ const de: Record<keyof typeof en, string> = {
   chat_clear_text: "Die Unterhaltung wird aus der Seitenleiste entfernt; das lässt sich nicht rückgängig machen. Gemini Notebook behält seinen eigenen Chatverlauf.",
   chat_clear_button: "Leeren und neu beginnen",
   chat_empty_title: "Frag dein Notebook",
-  chat_empty: "Die Antworten stammen aus den Quellen deines Notebooks. Unten kannst du die geöffnete Notiz oder andere Dateien mitschicken, oben ein Studio-Element erstellen.",
+  chat_empty: "Die Antworten stammen aus den Quellen deines Notebooks. Unten kannst du die geöffnete Notiz oder andere Dateien mitschicken. Audio-Zusammenfassungen, Berichte und mehr erstellst du im Tab „Studio“.",
   chat_placeholder: "Frage dein Notebook … Mit @ fügst du eine Datei hinzu.",
   chat_ask: "Fragen",
   chat_thinking: "Denkt nach …",

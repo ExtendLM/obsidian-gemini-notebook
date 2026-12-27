@@ -212,7 +212,7 @@ const zh: Record<keyof typeof en, string> = {
   chat_clear_text: "对话将从侧边栏中清除，且无法恢复。Gemini Notebook 会保留它自己的对话记录。",
   chat_clear_button: "清除并新建",
   chat_empty_title: "向你的笔记本提问",
-  chat_empty: "回答来自笔记本中的来源。可以在下方附上当前打开的笔记或其他文件，也可以在上方生成 Studio 内容。",
+  chat_empty: "回答来自笔记本中的来源。可以在下方附上当前打开的笔记或其他文件。音频概览、报告等内容在“Studio”标签页中生成。",
   chat_placeholder: "向你的笔记本提问…输入 @ 可添加文件。",
   chat_ask: "提问",
   chat_thinking: "正在思考…",

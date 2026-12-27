@@ -212,7 +212,7 @@ const es: Record<keyof typeof en, string> = {
   chat_clear_text: "La conversación se borra de la barra lateral y no se puede recuperar. Gemini Notebook conserva su propio historial de chat.",
   chat_clear_button: "Borrar y empezar",
   chat_empty_title: "Pregunta a tu cuaderno",
-  chat_empty: "Las respuestas salen de las fuentes de tu cuaderno. Abajo puedes enviar también la nota abierta u otros archivos; arriba puedes crear un elemento de Studio.",
+  chat_empty: "Las respuestas salen de las fuentes de tu cuaderno. Abajo puedes enviar también la nota abierta u otros archivos. Los resúmenes de audio, los informes y lo demás se crean en la pestaña Studio.",
   chat_placeholder: "Pregunta a tu cuaderno… Escribe @ para añadir un archivo.",
   chat_ask: "Preguntar",
   chat_thinking: "Pensando…",
