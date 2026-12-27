@@ -12,6 +12,7 @@ import { normalizeMath } from "../mathText";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
 import { notebookLabel, type SavedTurn } from "../settings";
+import { confirm } from "./confirmModal";
 import { pickVaultFile } from "./fileSuggest";
 import { SourcesPanel } from "./sourcesPanel";
 import { renderStatus } from "./statusPanel";
@@ -49,6 +50,8 @@ export class ChatView extends ItemView {
   private sourcesPanel: SourcesPanel | null = null;
   private studioPanel: StudioPanel | null = null;
   private tab: SidebarTab = "chat";
+  /** Where the conversation was scrolled to when another tab was opened; a hidden list forgets it. */
+  private feedScroll: number | null = null;
   private tabsEl: HTMLElement | null = null;
   private chatPaneEl: HTMLElement | null = null;
   private feedEl: HTMLElement | null = null;
@@ -169,9 +172,13 @@ export class ChatView extends ItemView {
 
   /** Gives the chosen tab the sidebar's height and hides the other two. */
   private showTab(): void {
+    const feed = this.feedEl;
+    const chatWasShown = this.chatPaneEl ? !this.chatPaneEl.hasClass("is-hidden") : false;
+    if (feed && chatWasShown && this.tab !== "chat") this.feedScroll = feed.scrollTop;
     this.sourcesPanel?.setActive(this.tab === "sources");
     this.studioPanel?.setActive(this.tab === "studio");
     this.chatPaneEl?.toggleClass("is-hidden", this.tab !== "chat");
+    if (feed && !chatWasShown && this.tab === "chat" && this.feedScroll !== null) feed.scrollTop = this.feedScroll;
     this.renderTabs();
   }
 
@@ -200,7 +207,7 @@ export class ChatView extends ItemView {
       const newChat = actions.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("chat_new") } });
       setIcon(newChat.createSpan({ cls: "extendlm-button-icon" }), "message-square-plus");
       newChat.createSpan({ text: t("chat_new") });
-      newChat.addEventListener("click", () => this.newChat());
+      newChat.addEventListener("click", () => void this.newChat());
     }
   }
 
@@ -217,13 +224,23 @@ export class ChatView extends ItemView {
 
   // The feed
 
-  private newChat(): void {
+  /** Clearing a conversation removes it from the sidebar for good, so it is asked first. */
+  private async newChat(): Promise<void> {
+    if (this.turnCount > 0 && !(await confirm(this.app, { title: t("chat_clear_title"), text: t("chat_clear_text"), confirmLabel: t("chat_clear_button") }))) return;
     this.abort?.abort();
     const notebookId = this.plugin.settings.notebook?.id;
     if (notebookId !== undefined) void this.plugin.forgetChat(notebookId);
     this.conversation = null;
     this.turnCount = 0;
     this.renderEmpty();
+  }
+
+  /** Goes to the end of the conversation; right after the sidebar opens that has to wait until it is laid out. */
+  private scrollToNewest(tries = 40): void {
+    const feed = this.feedEl;
+    if (!feed) return;
+    if (feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight;
+    else if (tries > 0) window.setTimeout(() => this.scrollToNewest(tries - 1), 50);
   }
 
   /** Shows the chat kept for the notebook, or the empty state. */
@@ -237,7 +254,8 @@ export class ChatView extends ItemView {
     const saved = this.plugin.savedChat(notebookId);
     if (saved.turns.length === 0) return;
     this.conversation = { notebookId, id: saved.conversationId };
-    for (const turn of saved.turns) void this.renderAnswer(this.addTurn(turn.question).bodyEl, turn);
+    // The kept conversation opens at its newest answer, as it was left.
+    void Promise.all(saved.turns.map((turn) => this.renderAnswer(this.addTurn(turn.question).bodyEl, turn))).then(() => this.scrollToNewest());
   }
 
   private renderEmpty(): void {
