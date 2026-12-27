@@ -1,13 +1,13 @@
-// ExtendLM for Gemini Notebook: sends notes to a notebook and asks it questions, through the ExtendLM MCP
-// server and the ExtendLM extension in the user's browser. This file wires commands, menus and the sidebar
-// to the pieces in mcp/, sync.ts and ui/.
+// ExtendLM for Gemini Notebook: sends notes and files to a notebook, asks it questions, and makes and saves
+// its Studio items, through the ExtendLM MCP server and the ExtendLM extension in the user's browser. This
+// file holds the plugin's state and actions; the windows are in ui/, the server calls in mcp/.
 
-import { getLanguage, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile } from "obsidian";
+import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile } from "obsidian";
 
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
-import { setLocale, t, tCount } from "./i18n";
-import { describeError } from "./messages";
-import { ExtendLMApi, NOTE_MAX_CHARS, type Account, type Answer, type NotebookTarget } from "./mcp/api";
+import { setLocale, t, tCount, type MessageKey } from "./i18n";
+import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
+import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -16,22 +16,39 @@ import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
 import { SecretSessionStore } from "./obsidian/secretStore";
-import { DEFAULT_SETTINGS, notebookLabel, type PluginSettings, type SavedNotebook } from "./settings";
+import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
+import { StudioTracker, type StudioJob, type VaultFiles } from "./studio";
+import type { StudioKindInfo } from "./studioKinds";
 import { NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
-import { ChatView } from "./ui/chatView";
+import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
-import { pickAccount, pickNotebook } from "./ui/pickers";
+import { GenerateModal } from "./ui/generateModal";
+import { NEW_NOTEBOOK, pickAccount, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
+import { promptText } from "./ui/textPrompt";
 
 const ACCOUNTS_CACHE_MS = 60_000;
-const TITLES_CACHE_MS = 120_000;
+const SOURCES_CACHE_MS = 120_000;
 const SUMMARY_NOTICE_MS = 10_000;
+const STUDIO_POLL_MS = 30_000;
+const LANGUAGE_CODE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/;
+
+/** What the sidebar's status line shows about the way to the browser. */
+export type ConnectionState = "signed_out" | "unknown" | "checking" | "connected" | "disconnected" | "error";
+
+export interface PluginStatus {
+  connection: ConnectionState;
+  /** Why it is disconnected or in error. */
+  error?: unknown;
+  /** What the plugin is doing right now, in the user's words. */
+  activity: string | null;
+}
 
 export interface AskOptions {
   signal: AbortSignal;
-  /** A note to add to the notebook (or refresh there) before asking. */
-  includeFile: TFile | null;
+  /** Files to add to the notebook (or refresh there) before asking. */
+  files: TFile[];
   onStatus: (status: string) => void;
 }
 
@@ -41,7 +58,18 @@ export interface AskResult {
   titles: ReadonlyMap<string, string>;
 }
 
+export interface GenerateChoice {
+  info: StudioKindInfo;
+  options: Record<string, string>;
+  prompt: string;
+  language: string;
+  folder: string;
+}
+
 const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension === "md";
+
+/** A note, or a file of a type Gemini Notebook takes as a source. */
+export const isSendable = (file: TAbstractFile): file is TFile => file instanceof TFile && (file.extension === "md" || UPLOAD_EXTENSIONS.includes(file.extension.toLowerCase()));
 
 const notesIn = (folder: TFolder): TFile[] => {
   const notes: TFile[] = [];
@@ -52,23 +80,33 @@ const notesIn = (folder: TFolder): TFile[] => {
 };
 
 export default class ExtendLMPlugin extends Plugin {
-  override settings: PluginSettings = { ...DEFAULT_SETTINGS, sent: {}, sentNotes: {}, recent: {} };
+  override settings: PluginSettings = readSettings(DEFAULT_SETTINGS);
   session!: Session;
   api!: ExtendLMApi;
+  tracker!: StudioTracker;
+  status: PluginStatus = { connection: "unknown", activity: null };
   private sync!: NoteSync;
   private serverUrl = MCP_SERVER_URL;
   private accountsCache: { at: number; accounts: Account[] } | null = null;
-  private titlesCache: { notebookId: string; at: number; titles: Map<string, string> } | null = null;
+  private sourcesCache: { notebookId: string; at: number; sources: NotebookSource[] } | null = null;
 
   override async onload(): Promise<void> {
     setLocale(getLanguage());
-    const saved = (await this.loadData()) as Partial<PluginSettings> | null;
-    this.settings = { ...DEFAULT_SETTINGS, ...saved, sent: saved?.sent ?? {}, sentNotes: saved?.sentNotes ?? {}, recent: saved?.recent ?? {} };
+    this.settings = readSettings((await this.loadData()) as Partial<PluginSettings> | null);
     if (isAllowedServerUrl(this.settings.serverUrl)) this.serverUrl = this.settings.serverUrl;
 
     this.session = new Session(obsidianHttp, new SecretSessionStore(this.app), this.serverUrl);
     this.api = new ExtendLMApi(new McpClient(obsidianHttp, this.serverUrl, this.session), obsidianHttp, () => randomToken(18));
     this.sync = new NoteSync(this.api, this.settings.sent, this.settings.sentNotes, this.settings.recent, () => this.saveSettings());
+    this.tracker = new StudioTracker(
+      this.api,
+      this.settings.jobs,
+      this.vaultFiles(),
+      () => this.saveSettings(),
+      (job) => this.target(job),
+      (job) => this.studioJobChanged(job),
+    );
+    this.status.connection = this.session.isSignedIn() ? "unknown" : "signed_out";
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
     this.addRibbonIcon("message-circle", t("command_open_chat"), () => void this.openChat());
@@ -86,22 +124,70 @@ export default class ExtendLMPlugin extends Plugin {
         if (this.sync.deleted(file.path)) void this.saveSettings();
       }),
     );
+    // Studio items that were started keep being looked at, also after a restart.
+    this.registerInterval(window.setInterval(() => void this.checkStudio(true), STUDIO_POLL_MS));
+    this.app.workspace.onLayoutReady(() => void this.checkStudio(true));
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
   }
 
-  /** Shows what went wrong. A cancelled action needs no message. */
+  /** Shows what went wrong and what to do. A cancelled action needs no message. */
   report(error: unknown): void {
     if (isMcpError(error) && error.kind === "cancelled") return;
-    new Notice(describeError(error), SUMMARY_NOTICE_MS);
+    this.noteProblem(error);
+    new Notice(explainError(error), SUMMARY_NOTICE_MS);
   }
 
-  refreshViews(): void {
+  /** Brings open sidebars up to date; with a scope, that part reads the server again. */
+  refreshViews(scope?: RefreshScope): void {
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
-      if (leaf.view instanceof ChatView) leaf.view.refresh();
+      if (leaf.view instanceof ChatView) leaf.view.refresh(scope);
     }
+  }
+
+  private refreshStatus(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
+      if (leaf.view instanceof ChatView) leaf.view.renderStatus();
+    }
+  }
+
+  // Status
+
+  /** Says in the sidebar what is going on; null when it is over. */
+  setActivity(activity: string | null): void {
+    this.status.activity = activity;
+    this.refreshStatus();
+  }
+
+  /** A failure that says the browser side is gone also changes the status line. */
+  private noteProblem(error: unknown): void {
+    if (isConnectionProblem(error)) this.status = { ...this.status, connection: "disconnected", error };
+    else if (isMcpError(error) && error.kind === "network") this.status = { ...this.status, connection: "error", error };
+    else if (isMcpError(error) && error.kind === "sign_in_required") this.status = { ...this.status, connection: "signed_out", error: undefined };
+    else return;
+    this.refreshStatus();
+  }
+
+  /** Asks the server whether the extension is connected. It is not counted as an action. */
+  async checkStatus(): Promise<void> {
+    if (!this.session.isSignedIn()) {
+      this.status = { ...this.status, connection: "signed_out", error: undefined };
+      this.refreshStatus();
+      return;
+    }
+    if (this.status.connection === "checking") return;
+    this.status = { ...this.status, connection: "checking", error: undefined };
+    this.refreshStatus();
+    try {
+      const connected = await this.api.extensionConnected();
+      this.status = { ...this.status, connection: connected ? "connected" : "disconnected", error: connected ? undefined : new McpError("tool", "extension_disconnected", { code: "extension_disconnected" }) };
+    } catch (error) {
+      if (isMcpError(error) && error.kind === "sign_in_required") this.status = { ...this.status, connection: "signed_out", error: undefined };
+      else this.status = { ...this.status, connection: isConnectionProblem(error) ? "disconnected" : "error", error };
+    }
+    this.refreshStatus();
   }
 
   // Signing in and out
@@ -117,8 +203,10 @@ export default class ExtendLMPlugin extends Plugin {
           if (session) {
             this.session.adopt(session);
             this.accountsCache = null;
+            this.status = { ...this.status, connection: "unknown", error: undefined };
             new Notice(t("sign_in_done"));
             this.refreshViews();
+            void this.checkStatus();
           }
           resolve(session !== null);
         },
@@ -129,6 +217,8 @@ export default class ExtendLMPlugin extends Plugin {
   async signOut(): Promise<void> {
     await this.session.signOut();
     this.accountsCache = null;
+    this.sourcesCache = null;
+    this.status = { connection: "signed_out", activity: null };
     new Notice(t("sign_out_done"));
     this.refreshViews();
   }
@@ -137,15 +227,20 @@ export default class ExtendLMPlugin extends Plugin {
    * Runs work that needs the server. When the user is not signed in, or the server wants approval for more
    * access, it asks once and runs the work again.
    */
-  private async withAccess<T>(work: () => Promise<T>): Promise<T> {
+  async withAccess<T>(work: () => Promise<T>): Promise<T> {
     if (!this.session.isSignedIn() && !(await this.signIn())) throw new McpError("cancelled", "Not signed in");
     try {
-      return await work();
+      const result = await work();
+      if (this.status.connection !== "connected") {
+        this.status = { ...this.status, connection: "connected", error: undefined };
+        this.refreshStatus();
+      }
+      return result;
     } catch (error) {
       if (!isMcpError(error)) throw error;
       if (error.kind === "tool") this.accountsCache = null;
       if (error.kind === "sign_in_required") {
-        this.refreshViews();
+        this.noteProblem(error);
         if (await this.signIn()) return work();
         throw new McpError("cancelled", "Not signed in");
       }
@@ -154,6 +249,7 @@ export default class ExtendLMPlugin extends Plugin {
         if (await this.signIn(error.detail.scope ?? SCOPES, this.session.clientId())) return work();
         throw new McpError("cancelled", "Access was not approved");
       }
+      this.noteProblem(error);
       throw error;
     }
   }
@@ -169,7 +265,7 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   /** The browser connection that has the notebook's Google account signed in right now. */
-  private async target(notebook: SavedNotebook): Promise<NotebookTarget> {
+  async target(notebook: { id: string; authUserId: string } | { notebookId: string; authUserId: string }): Promise<NotebookTarget> {
     const accounts = await this.accounts();
     const account = accounts.find((candidate) => candidate.authUserId === notebook.authUserId);
     if (!account) {
@@ -177,7 +273,7 @@ export default class ExtendLMPlugin extends Plugin {
       const code = accounts.length === 0 ? "extension_disconnected" : "notebook_user_not_found";
       throw new McpError("tool", code, { code });
     }
-    return { extensionConnection: account.extensionConnection, authUserId: account.authUserId, notebookId: notebook.id };
+    return { extensionConnection: account.extensionConnection, authUserId: account.authUserId, notebookId: "id" in notebook ? notebook.id : notebook.notebookId };
   }
 
   async checkConnection(): Promise<string> {
@@ -186,11 +282,46 @@ export default class ExtendLMPlugin extends Plugin {
     return tCount("settings_connection_ok", accounts.length);
   }
 
-  /** Lets the user pick the Google account (when there are several) and the notebook; null when they back out. */
-  async chooseNotebook(): Promise<SavedNotebook | null> {
+  /** The Google account to work in: the only one, or the one the user picks. */
+  private async chooseAccount(): Promise<Account | null> {
     const accounts = await this.withAccess(() => this.accounts(true));
     if (accounts.length === 0) throw new McpError("tool", "extension_disconnected", { code: "extension_disconnected" });
-    const account = accounts.length === 1 ? accounts[0] : await pickAccount(this.app, accounts);
+    return accounts.length === 1 ? accounts[0] : pickAccount(this.app, accounts);
+  }
+
+  /** Asks for a name and makes the notebook; null when the user gave none. */
+  private async createNotebook(account: Account): Promise<Notebook | null> {
+    const title = await promptText(this.app, { title: t("new_notebook_title"), placeholder: t("new_notebook_placeholder"), confirmLabel: t("new_notebook_create") });
+    if (!title) return null;
+    const creating = new Notice(t("new_notebook_creating"), 0);
+    try {
+      return await this.withAccess(() => this.api.createNotebook(account, title));
+    } finally {
+      creating.hide();
+    }
+  }
+
+  private async useNotebook(chosen: Notebook, account: Account): Promise<SavedNotebook> {
+    const notebook: SavedNotebook = { id: chosen.id, title: chosen.title, emoji: chosen.emoji, authUserId: account.authUserId };
+    this.settings.notebook = notebook;
+    this.sourcesCache = null;
+    await this.saveSettings();
+    this.refreshViews();
+    new Notice(t("notebook_chosen", { notebook: notebookLabel(notebook, t("notebook_untitled")) }));
+    return notebook;
+  }
+
+  /** Makes a new notebook and switches to it; the sidebar's "+" button. */
+  async newNotebook(): Promise<SavedNotebook | null> {
+    const account = await this.chooseAccount();
+    if (!account) return null;
+    const created = await this.createNotebook(account);
+    return created ? this.useNotebook(created, account) : null;
+  }
+
+  /** Lets the user pick the Google account (when there are several) and a notebook, or make a new one. */
+  async chooseNotebook(): Promise<SavedNotebook | null> {
+    const account = await this.chooseAccount();
     if (!account) return null;
     const loading = new Notice(t("pick_notebook_loading"), 0);
     let notebooks;
@@ -199,43 +330,88 @@ export default class ExtendLMPlugin extends Plugin {
     } finally {
       loading.hide();
     }
-    if (notebooks.length === 0) {
-      new Notice(t("pick_notebook_none"));
-      return null;
-    }
-    const chosen = await pickNotebook(this.app, notebooks);
-    if (!chosen) return null;
-    const notebook: SavedNotebook = { id: chosen.id, title: chosen.title, emoji: chosen.emoji, authUserId: account.authUserId };
-    this.settings.notebook = notebook;
-    this.titlesCache = null;
-    await this.saveSettings();
-    this.refreshViews();
-    new Notice(t("notebook_chosen", { notebook: notebookLabel(notebook, t("notebook_untitled")) }));
+    let chosen = await pickNotebook(this.app, notebooks);
+    if (chosen === NEW_NOTEBOOK) chosen = await this.createNotebook(account);
+    return chosen ? this.useNotebook(chosen, account) : null;
+  }
+
+  private async currentNotebook(): Promise<SavedNotebook> {
+    const notebook = this.settings.notebook ?? (await this.chooseNotebook());
+    if (!notebook) throw new McpError("cancelled", "No notebook chosen");
     return notebook;
   }
 
-  private async sourceTitles(target: NotebookTarget): Promise<ReadonlyMap<string, string>> {
-    const cached = this.titlesCache;
-    if (cached && cached.notebookId === target.notebookId && Date.now() - cached.at < TITLES_CACHE_MS) return cached.titles;
-    const titles = await this.api.sourceTitles(target);
-    this.titlesCache = { notebookId: target.notebookId, at: Date.now(), titles };
-    return titles;
+  // Sources
+
+  /** The chosen notebook's sources, read at most every two minutes unless asked to read anew. */
+  async sources(fresh = false): Promise<NotebookSource[]> {
+    const notebook = await this.currentNotebook();
+    const cached = this.sourcesCache;
+    if (!fresh && cached && cached.notebookId === notebook.id && Date.now() - cached.at < SOURCES_CACHE_MS) return cached.sources;
+    const sources = await this.withAccess(async () => this.api.sources(await this.target(notebook)));
+    this.sourcesCache = { notebookId: notebook.id, at: Date.now(), sources };
+    return sources;
   }
 
-  // Sending notes
+  isSourceEnabled(sourceId: string): boolean {
+    const notebook = this.settings.notebook;
+    return !notebook || !(this.settings.disabledSources[notebook.id] ?? []).includes(sourceId);
+  }
 
-  /** Sends vault notes to the chosen notebook, as sources or as notes in its notes list. */
+  async setSourceEnabled(sourceId: string, enabled: boolean): Promise<void> {
+    const notebook = this.settings.notebook;
+    if (!notebook) return;
+    const off = new Set(this.settings.disabledSources[notebook.id] ?? []);
+    if (enabled) off.delete(sourceId);
+    else off.add(sourceId);
+    if (off.size > 0) this.settings.disabledSources[notebook.id] = [...off];
+    else delete this.settings.disabledSources[notebook.id];
+    await this.saveSettings();
+  }
+
+  /** Ready sources that are switched on: what a question or a Studio item may use. */
+  private async enabledSourceIds(fresh: boolean): Promise<string[]> {
+    const sources = await this.sources(fresh);
+    // Switches of sources that are gone are dropped along the way.
+    const notebook = this.settings.notebook;
+    const off = notebook ? this.settings.disabledSources[notebook.id] : undefined;
+    if (notebook && off) {
+      const live = off.filter((id) => sources.some((source) => source.id === id));
+      if (live.length !== off.length) {
+        if (live.length > 0) this.settings.disabledSources[notebook.id] = live;
+        else delete this.settings.disabledSources[notebook.id];
+        await this.saveSettings();
+      }
+    }
+    return sources.filter((source) => source.ready && this.isSourceEnabled(source.id)).map((source) => source.id);
+  }
+
+  // Sending notes and files
+
+  private itemFor(file: TFile): NoteItem {
+    const item: NoteItem = { path: file.path, title: file.basename, mtime: file.stat.mtime, read: () => this.app.vault.cachedRead(file) };
+    if (file.extension !== "md") item.file = { name: file.name, read: () => this.app.vault.readBinary(file) };
+    return item;
+  }
+
+  /** Sends vault files to the chosen notebook: as sources, or (notes only) as notes in its notes list. */
+  /** Sends the open file to the notebook as a source; the sidebar's "Send note" button. */
+  sendActiveFile(): void {
+    const file = this.app.workspace.getActiveFile();
+    if (file && isSendable(file)) void this.sendFiles([file], "source");
+    else new Notice(t("chat_no_note"));
+  }
+
   async sendFiles(files: TFile[], kind: SendKind = "source"): Promise<void> {
-    const notes = files.filter(isNote);
-    const wanted = this.settings.skipExported ? notes.filter((file) => !isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter)) : notes;
-    const skipped = notes.length - wanted.length;
+    const sendable = files.filter((file) => (kind === "note" ? isNote(file) : isSendable(file)));
+    const wanted = this.settings.skipExported ? sendable.filter((file) => !isNote(file) || !isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter)) : sendable;
+    const skipped = sendable.length - wanted.length;
     if (wanted.length === 0) {
-      new Notice(t(notes.length > 0 ? "send_only_exported" : "send_no_notes"));
+      new Notice(t(sendable.length > 0 ? "send_only_exported" : "send_no_notes"));
       return;
     }
     try {
-      const notebook = this.settings.notebook ?? (await this.chooseNotebook());
-      if (!notebook) return;
+      const notebook = await this.currentNotebook();
       const name = notebookLabel(notebook, t("notebook_untitled"));
       if (wanted.length > 1) {
         const confirmed = await confirm(this.app, {
@@ -246,7 +422,7 @@ export default class ExtendLMPlugin extends Plugin {
         });
         if (!confirmed) return;
       }
-      const items = wanted.map((file): NoteItem => ({ path: file.path, title: file.basename, mtime: file.stat.mtime, read: () => this.app.vault.cachedRead(file) }));
+      const items = wanted.map((file) => this.itemFor(file));
       const report = await this.sendWithProgress(notebook, items, kind);
       this.showSendResult(report, name, items, skipped, kind);
     } catch (error) {
@@ -269,22 +445,28 @@ export default class ExtendLMPlugin extends Plugin {
         const report = await this.sync.send(await this.target(notebook), items, {
           kind,
           signal: abort.signal,
-          onProgress: (index, total, title) => progressText?.setText(t("send_progress", { index, total, title })),
+          onProgress: (index, total, title) => {
+            const text = t("send_progress", { index, total, title });
+            progressText?.setText(text);
+            this.setActivity(text);
+          },
         });
-        // Signing in or approving is asked for once by withAccess, which then runs this again; notes that
-        // went through already count as unchanged.
+        // Signing in or approving is asked for once by withAccess, which then runs this again; what went
+        // through already counts as unchanged.
         const stopped = report.stoppedBy;
         if (stopped && (stopped.kind === "sign_in_required" || stopped.kind === "more_access_required")) throw stopped;
         return report;
       });
     } finally {
       progress?.hide();
-      this.titlesCache = null;
+      this.setActivity(null);
+      this.sourcesCache = null;
     }
   }
 
   private showSendResult(report: SendReport, notebook: string, items: NoteItem[], skipped: number, kind: SendKind): void {
     const asNote = kind === "note";
+    if (report.stoppedBy) this.noteProblem(report.stoppedBy);
     const first = items[0];
     if (items.length === 1 && first && skipped === 0) {
       const problem = report.stoppedBy ?? report.failed[0]?.error;
@@ -292,20 +474,22 @@ export default class ExtendLMPlugin extends Plugin {
         this.report(problem);
         return;
       }
-      const key = report.added
+      const key: MessageKey = report.added
         ? asNote ? "note_one_added" : "send_one_added"
         : report.updated
           ? asNote ? "note_one_updated" : "send_one_updated"
           : asNote ? "note_one_unchanged" : "send_one_unchanged";
       new Notice(t(key, { title: first.title, notebook }));
+      this.refreshViews("sources");
       return;
     }
     const lines = [t(asNote ? "note_summary" : "send_summary", { notebook, added: report.added, updated: report.updated, unchanged: report.unchanged })];
     const failure = report.failed[0];
-    if (failure) lines.push(t("send_summary_failed", { count: report.failed.length, reason: describeError(failure.error) }));
+    if (failure) lines.push(t("send_summary_failed", { count: report.failed.length, reason: explainError(failure.error) }));
     if (skipped > 0) lines.push(t("send_summary_skipped", { count: skipped }));
-    if (report.stoppedBy) lines.push(t("send_stopped", { reason: describeError(report.stoppedBy) }));
+    if (report.stoppedBy) lines.push(t("send_stopped", { reason: explainError(report.stoppedBy) }));
     new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
+    this.refreshViews("sources");
   }
 
   /** Sends selected text as its own source or note. It is not remembered, so sending it again adds it again. */
@@ -315,8 +499,7 @@ export default class ExtendLMPlugin extends Plugin {
       return;
     }
     try {
-      const notebook = this.settings.notebook ?? (await this.chooseNotebook());
-      if (!notebook) return;
+      const notebook = await this.currentNotebook();
       const title = t("send_selection_title", { title: file?.basename ?? t("plugin_name") });
       const text = noteToSourceText(file?.path ?? title, selection);
       if (kind === "note") {
@@ -325,9 +508,10 @@ export default class ExtendLMPlugin extends Plugin {
       } else {
         await this.withAccess(async () => this.sync.addSource(await this.target(notebook), title, text));
         await this.saveSettings();
-        this.titlesCache = null;
       }
+      this.sourcesCache = null;
       new Notice(t(kind === "note" ? "note_one_added" : "send_one_added", { title, notebook: notebookLabel(notebook, t("notebook_untitled")) }));
+      this.refreshViews("sources");
     } catch (error) {
       this.report(error);
     }
@@ -336,24 +520,158 @@ export default class ExtendLMPlugin extends Plugin {
   // Asking
 
   async askNotebook(question: string, conversationFor: (notebookId: string) => string | undefined, options: AskOptions): Promise<AskResult> {
-    const notebook = this.settings.notebook ?? (await this.chooseNotebook());
-    if (!notebook) throw new McpError("cancelled", "No notebook chosen");
+    const notebook = await this.currentNotebook();
     return this.withAccess(async () => {
       const target = await this.target(notebook);
-      const file = options.includeFile;
-      if (file) {
+      const added: string[] = [];
+      for (const file of options.files) {
         options.onStatus(t("chat_updating_note", { title: file.basename }));
-        const item: NoteItem = { path: file.path, title: file.basename, mtime: file.stat.mtime, read: () => this.app.vault.cachedRead(file) };
-        const report = await this.sync.send(target, [item], { signal: options.signal });
+        const report = await this.sync.send(target, [this.itemFor(file)], { signal: options.signal });
         const problem = report.stoppedBy ?? report.failed[0]?.error;
         if (problem) throw problem instanceof Error ? problem : new Error(describeError(problem));
-        if (report.added || report.updated) this.titlesCache = null;
+        added.push(...Object.values(report.ids));
+        if (report.added || report.updated) this.sourcesCache = null;
+      }
+      // Only a notebook with sources switched off needs its question limited; that costs reading the list.
+      let sourceIds: string[] | undefined;
+      if ((this.settings.disabledSources[notebook.id] ?? []).length > 0) {
+        sourceIds = [...new Set([...(await this.enabledSourceIds(false)), ...added])];
+        if (sourceIds.length === 0) throw new McpError("tool", "all_sources_off", { code: "all_sources_off" });
       }
       options.onStatus(t("chat_thinking"));
-      const answer = await this.api.ask(target, question, conversationFor(notebook.id), { signal: options.signal });
-      const titles = answer.citations.length > 0 ? await this.sourceTitles(target) : new Map<string, string>();
+      const answer = await this.api.ask(target, question, conversationFor(notebook.id), { signal: options.signal, sourceIds });
+      const titles = answer.citations.length > 0 ? new Map((await this.sources()).map((source) => [source.id, source.title])) : new Map<string, string>();
       return { notebookId: notebook.id, answer, titles };
     });
+  }
+
+  /** The chat kept for a notebook; empty when nothing is kept. */
+  savedChat(notebookId: string): SavedChat {
+    return this.settings.keepChat ? (this.settings.chats[notebookId] ?? { turns: [] }) : { turns: [] };
+  }
+
+  async rememberTurn(notebookId: string, conversationId: string | undefined, turn: SavedTurn): Promise<void> {
+    if (!this.settings.keepChat) return;
+    const chat = (this.settings.chats[notebookId] ??= { turns: [] });
+    chat.conversationId = conversationId;
+    chat.turns.push(turn);
+    if (chat.turns.length > MAX_SAVED_TURNS) chat.turns.splice(0, chat.turns.length - MAX_SAVED_TURNS);
+    await this.saveSettings();
+  }
+
+  async forgetChat(notebookId: string): Promise<void> {
+    if (!this.settings.chats[notebookId]) return;
+    delete this.settings.chats[notebookId];
+    await this.saveSettings();
+  }
+
+  // Studio
+
+  /** The language Studio items are made in: the setting, or Obsidian's own language. */
+  outputLanguage(): string {
+    const chosen = this.settings.outputLanguage.trim();
+    return LANGUAGE_CODE.test(chosen) ? chosen : getLanguage();
+  }
+
+  isLanguageCode(code: string): boolean {
+    return LANGUAGE_CODE.test(code);
+  }
+
+  /** Where Studio files go unless told otherwise: the setting, or the folder of the open note. */
+  studioFolder(): string {
+    const chosen = this.settings.studioFolder.trim();
+    if (chosen) return normalizePath(chosen);
+    const parent = this.app.workspace.getActiveFile()?.parent;
+    return parent && !parent.isRoot() ? parent.path : "";
+  }
+
+  async artifacts(): Promise<Artifact[]> {
+    const notebook = await this.currentNotebook();
+    return this.withAccess(async () => this.api.artifacts(await this.target(notebook)));
+  }
+
+  /** Opens the dialog for a new Studio item, on the given kind when the sidebar's button named one. */
+  openGenerate(kind?: string): void {
+    void this.currentNotebook()
+      .then(async () => new GenerateModal(this.app, this, (await this.enabledSourceIds(true)).length, kind).open())
+      .catch((error: unknown) => this.report(error));
+  }
+
+  /** Starts a Studio item; it is saved into the folder when Gemini Notebook has made it. */
+  async generate(choice: GenerateChoice): Promise<void> {
+    const notebook = await this.currentNotebook();
+    const title = t(("studio_kind_" + choice.info.kind) as MessageKey);
+    await this.withAccess(async () => {
+      const target = await this.target(notebook);
+      const sourceIds = await this.enabledSourceIds(false);
+      if (sourceIds.length === 0) throw new McpError("tool", "all_sources_off", { code: "all_sources_off" });
+      const id = await this.api.generate(target, { tool: choice.info.tool, sourceIds, language: choice.language, prompt: choice.prompt, options: choice.options });
+      await this.tracker.track(target, id, choice.info.kind, title, choice.folder);
+    });
+    new Notice(t("studio_started", { title, folder: choice.folder || t("studio_vault_root") }), SUMMARY_NOTICE_MS);
+    this.refreshViews("studio");
+  }
+
+  /** Saves a finished Studio item into the vault now and returns the file's path. */
+  async saveArtifact(artifact: Artifact): Promise<string> {
+    const notebook = await this.currentNotebook();
+    this.setActivity(t("studio_saving", { title: artifact.title }));
+    try {
+      const path = await this.withAccess(async () => this.tracker.save(await this.target(notebook), artifact, this.tracker.jobFor(artifact.id)?.folder ?? this.studioFolder()));
+      // An item that was made elsewhere is remembered too, so it can be opened from the list later.
+      if (!this.tracker.jobFor(artifact.id)) {
+        this.settings.jobs.push({ artifactId: artifact.id, notebookId: notebook.id, authUserId: notebook.authUserId, kind: artifact.kind, title: artifact.title, folder: "", status: "saved", path, startedAt: Date.now() });
+        await this.saveSettings();
+        new Notice(t("studio_saved", { title: artifact.title, path }));
+      }
+      return path;
+    } finally {
+      this.setActivity(null);
+    }
+  }
+
+  async deleteArtifact(artifact: Artifact): Promise<boolean> {
+    const confirmed = await confirm(this.app, { title: t("studio_delete_title"), text: t("studio_delete_text", { title: artifact.title }), confirmLabel: t("common_delete") });
+    if (!confirmed) return false;
+    const notebook = await this.currentNotebook();
+    await this.withAccess(async () => this.api.deleteArtifact(await this.target(notebook), artifact.id));
+    new Notice(t("studio_deleted", { title: artifact.title }));
+    return true;
+  }
+
+  /** Looks at the Studio items that are being made. Quiet runs (the timer) say nothing when the browser is away. */
+  async checkStudio(quiet = false): Promise<void> {
+    if (!this.session.isSignedIn() || this.tracker.pending().length === 0) return;
+    try {
+      await this.tracker.check();
+    } catch (error) {
+      if (quiet) this.noteProblem(error);
+      else this.report(error);
+    }
+    this.refreshStatus();
+  }
+
+  private studioJobChanged(job: StudioJob): void {
+    if (job.status === "saved" && job.path) new Notice(t("studio_saved", { title: job.title, path: job.path }), SUMMARY_NOTICE_MS);
+    if (job.status === "failed") new Notice(t("studio_failed", { title: job.title, reason: explainCode(job.error ?? "unknown") }), SUMMARY_NOTICE_MS);
+    this.refreshViews("studio");
+  }
+
+  private vaultFiles(): VaultFiles {
+    const vault = this.app.vault;
+    return {
+      exists: (path) => vault.getAbstractFileByPath(normalizePath(path)) !== null,
+      ensureFolder: async (path) => {
+        const folder = normalizePath(path);
+        if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder);
+      },
+      writeText: async (path, text) => {
+        await vault.create(normalizePath(path), text);
+      },
+      writeBinary: async (path, bytes) => {
+        await vault.createBinary(normalizePath(path), bytes);
+      },
+    };
   }
 
   async openChat(prefill?: string): Promise<void> {
@@ -371,7 +689,7 @@ export default class ExtendLMPlugin extends Plugin {
         name,
         checkCallback: (checking) => {
           const file = this.app.workspace.getActiveFile();
-          if (!file || !isNote(file)) return false;
+          if (!file || (kind === "note" ? !isNote(file) : !isSendable(file))) return false;
           if (!checking) void this.sendFiles([file], kind);
           return true;
         },
@@ -393,6 +711,8 @@ export default class ExtendLMPlugin extends Plugin {
     sendSelection("send-selection", t("command_send_selection"), "source");
     sendSelection("send-selection-as-note", t("command_send_selection_as_note"), "note");
     this.addCommand({ id: "choose-notebook", name: t("command_choose_notebook"), callback: () => void this.chooseNotebook().catch((error: unknown) => this.report(error)) });
+    this.addCommand({ id: "generate", name: t("command_generate"), callback: () => this.openGenerate() });
+    this.addCommand({ id: "check-studio", name: t("command_check_studio"), callback: () => void this.checkStudio() });
     this.addCommand({
       id: "check-connection",
       name: t("command_check_connection"),
@@ -425,9 +745,9 @@ export default class ExtendLMPlugin extends Plugin {
   private addMenus(): void {
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
-        if (isNote(file)) {
+        if (isSendable(file)) {
           menu.addItem((item) => item.setTitle(t("menu_send_note")).setIcon("send").onClick(() => void this.sendFiles([file], "source")));
-          menu.addItem((item) => item.setTitle(t("menu_send_note_as_note")).setIcon("sticky-note").onClick(() => void this.sendFiles([file], "note")));
+          if (isNote(file)) menu.addItem((item) => item.setTitle(t("menu_send_note_as_note")).setIcon("sticky-note").onClick(() => void this.sendFiles([file], "note")));
         } else if (file instanceof TFolder) {
           menu.addItem((item) => item.setTitle(t("menu_send_folder")).setIcon("send").onClick(() => void this.sendFiles(notesIn(file), "source")));
           menu.addItem((item) => item.setTitle(t("menu_send_folder_as_notes")).setIcon("sticky-note").onClick(() => void this.sendFiles(notesIn(file), "note")));
@@ -436,10 +756,10 @@ export default class ExtendLMPlugin extends Plugin {
     );
     this.registerEvent(
       this.app.workspace.on("files-menu", (menu, files) => {
-        const notes = files.flatMap((file) => (isNote(file) ? [file] : file instanceof TFolder ? notesIn(file) : []));
-        if (notes.length < 2) return;
-        menu.addItem((item) => item.setTitle(t("menu_send_notes", { count: notes.length })).setIcon("send").onClick(() => void this.sendFiles(notes, "source")));
-        menu.addItem((item) => item.setTitle(t("menu_send_notes_as_notes", { count: notes.length })).setIcon("sticky-note").onClick(() => void this.sendFiles(notes, "note")));
+        const chosen = files.flatMap((file) => (isSendable(file) ? [file] : file instanceof TFolder ? notesIn(file) : []));
+        const notes = chosen.filter(isNote);
+        if (chosen.length >= 2) menu.addItem((item) => item.setTitle(t("menu_send_notes", { count: chosen.length })).setIcon("send").onClick(() => void this.sendFiles(chosen, "source")));
+        if (notes.length >= 2) menu.addItem((item) => item.setTitle(t("menu_send_notes_as_notes", { count: notes.length })).setIcon("sticky-note").onClick(() => void this.sendFiles(notes, "note")));
       }),
     );
     this.registerEvent(

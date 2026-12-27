@@ -1,7 +1,8 @@
 # Obsidian plugin for Gemini Notebook (NotebookLM)
 
-**ExtendLM for Gemini Notebook** sends notes from your vault to Gemini Notebook (NotebookLM), as sources or as
-notes, and lets you ask your notebooks about them, without leaving Obsidian.
+**ExtendLM for Gemini Notebook** sends notes and files from your vault to Gemini Notebook (NotebookLM), lets you
+ask your notebooks about them, and makes and saves Studio items (audio overviews, reports, mind maps and more),
+without leaving Obsidian.
 
 **[Get the ExtendLM extension from the Chrome Web Store](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm)**
 
@@ -19,20 +20,41 @@ notes, and lets you ask your notebooks about them, without leaving Obsidian.
 
 ## What it does
 
-- **Send notes to a notebook.** The current note, a selection, several notes, or a whole folder. Each note becomes
-  one source.
-  - A note you send again is skipped when it has not changed, and replaces its source when it has. Nothing is
+Everything lives in one sidebar (the speech-bubble icon in the ribbon): the notebook you work with, a status line,
+the notebook's sources and Studio items, and a chat. Its actions are labelled buttons: **Send note** and
+**Add file** on the Sources line, one button per kind of Studio item, and **@ File** next to the question box.
+
+- **Send notes and files as sources.** The current note, a selection, several files, or a folder's notes. Each
+  becomes one source.
+  - Besides notes: PDF, EPUB, Word (`.docx`), text and CSV files, images, and audio or video recordings.
+    PowerPoint files are not accepted.
+  - What you send again is skipped when it has not changed, and replaces its source when it has. Nothing is
     duplicated.
   - `[[links]]` and `![[embeds]]` are sent as their text, and `%% comments %%` are left out.
   - Notes longer than 100,000 characters are uploaded as Markdown files.
   - Notes that ExtendLM's own "Export to Obsidian" wrote into the vault are not sent back (you can turn this off).
-- **Send notes as notes.** The same choices, but each one lands in the notebook's notes list instead of its
-  sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
+- **Send notes as notes.** The same choices for notes, but each one lands in the notebook's notes list instead of
+  its sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
   100,000 characters; send longer ones as sources.
-- **Ask a notebook.** A chat in the right sidebar answers from the notebook's sources, with citations. Insert an
-  answer into your note or copy it.
-  - Optionally include the note you have open: it is added to the notebook (or replaced there if it changed)
-    before the question is asked. This is off by default.
+- **Choose or create a notebook.** Pick the Google account (when you have several) and a notebook, or make a new
+  notebook with the **+** next to the notebook's name.
+- **See and switch sources.** The Sources section lists what is in the notebook. A source you switch off is left
+  out of your questions and of the Studio items you generate.
+- **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
+  note or copy it.
+  - Optionally include the note you have open, and add other vault files with **@ File** or by typing `@`: they
+    are added to the notebook (or replaced there if they changed) before the question is asked. Including the open
+    note is off by default.
+  - The chat stays in the sidebar after a restart (you can turn this off).
+- **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
+  infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
+  the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
+  - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
+  - The Studio section lists the notebook's items: save one into the vault, open the saved file, play audio, or
+    delete it from the notebook.
+- **Know what is going on.** The status line shows whether you are signed in and whether the extension in your
+  browser is connected. When something fails, the message says what happened and what to do.
+- **English, German, Spanish, French and Chinese (Simplified)**, following Obsidian's language.
 
 ## Set up
 
@@ -55,12 +77,14 @@ notes, and lets you ask your notebooks about them, without leaving Obsidian.
 
 | Command | What it does |
 |---|---|
-| Ask notebook | Opens the chat in the right sidebar. |
-| Send current note to notebook as a source | Sends the open note as a source. |
+| Open notebook sidebar | Opens the sidebar with the status, sources, Studio items and chat. |
+| Send current note to notebook as a source | Sends the open note or file as a source. |
 | Send current note to notebook as a note | Sends the open note into the notebook's notes list. |
 | Send selection to notebook as a source | Sends the selected text as its own source. |
 | Send selection to notebook as a note | Sends the selected text as its own note. |
-| Choose notebook | Picks the Google account (when you have several) and the notebook. |
+| Choose notebook | Picks the Google account (when you have several) and the notebook, or makes a new one. |
+| Generate a Studio item | Opens the dialog for making an audio overview, a report, a mind map and so on. |
+| Check Studio items that are being made | Looks now whether items you started are ready, and saves them. |
 | Check connection | Tells you whether the extension in your browser is reachable. |
 | Sign in / Sign out | Connects or disconnects this vault. |
 
@@ -70,18 +94,24 @@ Files and folders in the file explorer, and selected text in the editor, have th
 
 - **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions and
   `api.extendlm.com` for signing in. It never contacts Google itself.
-- **What is sent.** The notes you send (title and text), your questions, and the choices needed to carry them out
-  (notebook and account number). They go through the ExtendLM server to the extension in your browser, which passes
-  them to Gemini Notebook under your Google account.
-- **When.** Only when you use a command, a menu action or the chat. Nothing runs in the background.
+- **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
+  choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
+  extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come
+  back the same way.
+- **When.** Your notes, files and questions are sent only when you use a command, a menu action or the sidebar.
+  In the background the plugin asks the server two things, without sending any content: whether the extension
+  is connected (once a minute while the sidebar is open), and whether Studio items you started are ready (every
+  30 seconds while one is being made).
 - **Server records.** The ExtendLM server keeps a record of the actions it runs for you. See ExtendLM's
   [privacy policy](https://extendlm.com/privacy).
 - **No analytics.** The plugin collects no telemetry and shows no ads.
 - **Signing in.** While you sign in, the plugin listens on `127.0.0.1` (this computer only, a random port) for
   the browser's answer, and stops as soon as it arrives or you cancel.
 - **What is stored.** The sign-in tokens are kept in Obsidian's secret storage, not in your vault's files. The
-  plugin's `data.json` holds the chosen notebook, your options, and which note became which source or note (so a changed
-  note can replace it). Chats are not saved.
+  plugin's `data.json` holds the chosen notebook, your options, which file became which source or note (so a
+  changed one can replace it), the sources you switched off, and the Studio items you started. With "Keep the
+  chat between sessions" on, it also holds your recent questions and answers as plain text; "New chat" clears
+  them, and so does turning the option off.
 - **Files outside the vault.** None are read or written.
 
 ## Development

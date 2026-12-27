@@ -15,6 +15,8 @@ export interface SentRecord {
   id: string;
   /** The vault note's modification time when it was sent. */
   mtime: number;
+  /** Further source ids, when Gemini Notebook split an uploaded file into several sources. */
+  parts?: string[];
 }
 
 /** notebook id → vault note path → what was sent. */
@@ -32,6 +34,8 @@ export interface NoteItem {
   title: string;
   mtime: number;
   read(): Promise<string>;
+  /** Set for a file that is not a note (a PDF, an image, a recording): it is uploaded as it is, as a source. */
+  file?: { name: string; read(): Promise<ArrayBuffer> };
 }
 
 export interface SendReport {
@@ -70,6 +74,12 @@ const stopsSending = (error: unknown): error is McpError =>
 
 const hasCode = (error: unknown, code: string): boolean => isMcpError(error) && error.detail.code === code;
 
+interface Outcome {
+  id: string;
+  parts: string[];
+  change: "added" | "updated" | "unchanged";
+}
+
 const fileName = (title: string): string => (title.replace(/[/\\]/g, " ").slice(0, 200).trim() || "Note") + ".md";
 
 export class NoteSync {
@@ -105,9 +115,8 @@ export class NoteSync {
           continue;
         }
         try {
-          const text = noteToSourceText(item.path, await item.read());
-          const outcome = asNote ? await this.putNote(target, existing, item.title, text, call) : await this.putSource(target, existing, item.title, text, call);
-          records[item.path] = { id: outcome.id, mtime: item.mtime };
+          const outcome = asNote ? await this.putNote(target, existing, item, call) : await this.putSource(target, existing, item, call);
+          records[item.path] = outcome.parts.length > 0 ? { id: outcome.id, mtime: item.mtime, parts: outcome.parts } : { id: outcome.id, mtime: item.mtime };
           report.ids[item.path] = outcome.id;
           report[outcome.change]++;
           await this.persist();
@@ -123,27 +132,38 @@ export class NoteSync {
     return report;
   }
 
-  private async putSource(target: NotebookTarget, existing: SentRecord | undefined, title: string, text: string, call: ToolCallOptions): Promise<{ id: string; change: "added" | "updated" | "unchanged" }> {
-    const id = await this.addSource(target, title, text, call);
+  private async putSource(target: NotebookTarget, existing: SentRecord | undefined, item: NoteItem, call: ToolCallOptions): Promise<Outcome> {
+    let id: string;
+    let parts: string[] = [];
+    if (item.file) {
+      const added = await this.api.addFileSource(target, item.file.name, await item.file.read(), call);
+      id = added.sourceId;
+      parts = added.partIds;
+    } else {
+      id = await this.addSource(target, item.title, noteToSourceText(item.path, await item.read()), call);
+    }
     // The answer can be the copy that is already there (the text did not really change): nothing to delete then.
-    if (existing?.id === id) return { id, change: "unchanged" };
+    if (existing?.id === id) return { id, parts: existing.parts ?? [], change: "unchanged" };
     // The old copy goes only after the new one is in, so a failure never loses the source.
-    if (existing) await this.api.deleteSource(target, existing.id).catch(() => undefined);
-    return { id, change: existing ? "updated" : "added" };
+    for (const old of existing ? [existing.id, ...(existing.parts ?? [])] : []) await this.api.deleteSource(target, old).catch(() => undefined);
+    return { id, parts, change: existing ? "updated" : "added" };
   }
 
   /** A note is updated in place, so it keeps its id and its place in the notebook. */
-  private async putNote(target: NotebookTarget, existing: SentRecord | undefined, title: string, text: string, call: ToolCallOptions): Promise<{ id: string; change: "added" | "updated" }> {
+  private async putNote(target: NotebookTarget, existing: SentRecord | undefined, item: NoteItem, call: ToolCallOptions): Promise<Outcome> {
+    // Only text can be a note; a PDF or a picture has to go in as a source.
+    if (item.file) throw new McpError("tool", "note_needs_text", { code: "note_needs_text" });
+    const text = noteToSourceText(item.path, await item.read());
     if (text.length > NOTE_MAX_CHARS) throw new McpError("tool", "note_too_long", { code: "note_too_long" });
     if (existing) {
       try {
-        return { id: await this.api.updateNote(target, existing.id, title, text), change: "updated" };
+        return { id: await this.api.updateNote(target, existing.id, item.title, text), parts: [], change: "updated" };
       } catch (error) {
         // Deleted in the notebook a moment ago: add it anew.
         if (!hasCode(error, "note_not_found")) throw error;
       }
     }
-    return { id: await this.api.createNote(target, title, text, call), change: "added" };
+    return { id: await this.api.createNote(target, item.title, text, call), parts: [], change: "added" };
   }
 
   /**

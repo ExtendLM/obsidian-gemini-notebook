@@ -6,6 +6,8 @@ export interface HttpRequest {
   headers?: Record<string, string>;
   contentType?: string;
   body?: string | ArrayBuffer;
+  /** The answer is a file: return its bytes instead of text. */
+  binary?: boolean;
 }
 
 export interface HttpResponse {
@@ -13,6 +15,8 @@ export interface HttpResponse {
   /** Header names in lower case. */
   headers: Record<string, string>;
   text: string;
+  /** Set for a binary request. */
+  bytes?: ArrayBuffer;
 }
 
 export type HttpSend = (request: HttpRequest) => Promise<HttpResponse>;

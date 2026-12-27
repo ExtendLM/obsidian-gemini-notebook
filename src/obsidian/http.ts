@@ -16,6 +16,7 @@ export const obsidianHttp: HttpSend = async (request) => {
     });
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(response.headers)) headers[name.toLowerCase()] = value;
+    if (request.binary) return { status: response.status, headers, text: "", bytes: response.arrayBuffer };
     return { status: response.status, headers, text: response.text };
   } catch (error) {
     throw new McpError("network", error instanceof Error ? error.message : String(error));

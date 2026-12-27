@@ -8,11 +8,13 @@ import { t } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { describeError } from "../messages";
 import { notebookLabel } from "../settings";
+import { FolderSuggest } from "./fileSuggest";
 
 interface Row {
   name: string;
-  desc: string;
-  /** Adds the row's buttons or toggle. */
+  /** Read each time the row is drawn, so it follows the plugin's state. */
+  desc: () => string;
+  /** Adds the row's buttons or toggle, also each time the row is drawn. */
   build?: (setting: Setting) => void;
 }
 
@@ -27,10 +29,12 @@ export class SettingsTab extends PluginSettingTab {
     super(app, extendlm);
   }
 
+  // Obsidian keeps these definitions from the moment the tab is registered, so what changes later (signed in
+  // or not, the chosen notebook) is read inside render, which runs each time the tab is shown.
   override getSettingDefinitions(): SettingDefinitionItem[] {
     return this.rows().map((row) => {
       const build = row.build;
-      return build ? { name: row.name, desc: row.desc, render: (setting: Setting) => build(setting.setName(row.name).setDesc(row.desc)) } : { name: row.name, desc: row.desc };
+      return build ? { name: row.name, desc: row.desc(), render: (setting: Setting) => build(setting.setName(row.name).setDesc(row.desc())) } : { name: row.name, desc: row.desc() };
     });
   }
 
@@ -38,7 +42,7 @@ export class SettingsTab extends PluginSettingTab {
   override display(): void {
     this.containerEl.empty();
     for (const row of this.rows()) {
-      const setting = new Setting(this.containerEl).setName(row.name).setDesc(row.desc);
+      const setting = new Setting(this.containerEl).setName(row.name).setDesc(row.desc());
       row.build?.(setting);
     }
   }
@@ -50,12 +54,10 @@ export class SettingsTab extends PluginSettingTab {
 
   private rows(): Row[] {
     const plugin = this.extendlm;
-    const signedIn = plugin.session.isSignedIn();
-    const notebook = plugin.settings.notebook;
     return [
       {
         name: t("settings_requirements_name"),
-        desc: t("settings_requirements_desc"),
+        desc: () => t("settings_requirements_desc"),
         build: (setting) =>
           setting
             .addButton((button) => button.setButtonText(t("settings_get_extension")).onClick(() => window.open(EXTENSION_URL)))
@@ -63,9 +65,10 @@ export class SettingsTab extends PluginSettingTab {
       },
       {
         name: t("settings_account_name"),
-        desc: t(signedIn ? "settings_account_signed_in" : "settings_account_signed_out"),
+        desc: () => t(plugin.session.isSignedIn() ? "settings_account_signed_in" : "settings_account_signed_out"),
         build: (setting) =>
           setting.addButton((button) => {
+            const signedIn = plugin.session.isSignedIn();
             button.setButtonText(t(signedIn ? "command_sign_out" : "command_sign_in")).onClick(async () => {
               if (signedIn) await plugin.signOut();
               else await plugin.signIn();
@@ -77,7 +80,7 @@ export class SettingsTab extends PluginSettingTab {
       },
       {
         name: t("settings_connection_name"),
-        desc: this.connectionResult ?? t("settings_connection_desc"),
+        desc: () => this.connectionResult ?? t("settings_connection_desc"),
         build: (setting) =>
           setting.addButton((button) =>
             button.setButtonText(t("settings_connection_check")).onClick(async () => {
@@ -93,7 +96,10 @@ export class SettingsTab extends PluginSettingTab {
       },
       {
         name: t("settings_notebook_name"),
-        desc: notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("settings_notebook_none"),
+        desc: () => {
+          const notebook = plugin.settings.notebook;
+          return notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("settings_notebook_none");
+        },
         build: (setting) =>
           setting.addButton((button) =>
             button.setButtonText(t("settings_notebook_choose")).onClick(async () => {
@@ -108,7 +114,7 @@ export class SettingsTab extends PluginSettingTab {
       },
       {
         name: t("settings_include_note_name"),
-        desc: t("settings_include_note_desc"),
+        desc: () => t("settings_include_note_desc"),
         build: (setting) =>
           setting.addToggle((toggle) =>
             toggle.setValue(plugin.settings.includeActiveNote).onChange(async (value) => {
@@ -119,8 +125,44 @@ export class SettingsTab extends PluginSettingTab {
           ),
       },
       {
+        name: t("settings_keep_chat_name"),
+        desc: () => t("settings_keep_chat_desc"),
+        build: (setting) =>
+          setting.addToggle((toggle) =>
+            toggle.setValue(plugin.settings.keepChat).onChange(async (value) => {
+              plugin.settings.keepChat = value;
+              // Switched off means nothing stays on disk.
+              if (!value) plugin.settings.chats = {};
+              await plugin.saveSettings();
+            }),
+          ),
+      },
+      {
+        name: t("settings_language_name"),
+        desc: () => t("settings_language_desc"),
+        build: (setting) =>
+          setting.addText((text) =>
+            text.setValue(plugin.settings.outputLanguage).onChange(async (value) => {
+              plugin.settings.outputLanguage = value.trim();
+              await plugin.saveSettings();
+            }),
+          ),
+      },
+      {
+        name: t("settings_studio_folder_name"),
+        desc: () => t("settings_studio_folder_desc"),
+        build: (setting) =>
+          setting.addText((text) => {
+            text.setValue(plugin.settings.studioFolder).onChange(async (value) => {
+              plugin.settings.studioFolder = value.trim().replace(/^\/+|\/+$/g, "");
+              await plugin.saveSettings();
+            });
+            new FolderSuggest(this.app, text.inputEl);
+          }),
+      },
+      {
         name: t("settings_skip_exported_name"),
-        desc: t("settings_skip_exported_desc"),
+        desc: () => t("settings_skip_exported_desc"),
         build: (setting) =>
           setting.addToggle((toggle) =>
             toggle.setValue(plugin.settings.skipExported).onChange(async (value) => {
@@ -129,7 +171,7 @@ export class SettingsTab extends PluginSettingTab {
             }),
           ),
       },
-      { name: t("settings_privacy_name"), desc: t("settings_privacy_desc") },
+      { name: t("settings_privacy_name"), desc: () => t("settings_privacy_desc") },
     ];
   }
 }

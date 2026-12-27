@@ -3,25 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { normalizeMath } from "../src/mathText";
-import { ExtendLMApi, type NotebookTarget } from "../src/mcp/api";
-import { McpClient } from "../src/mcp/client";
-import type { HttpSend } from "../src/mcp/http";
-import { randomToken } from "../src/mcp/pkce";
-import { Session, type StoredSession } from "../src/mcp/session";
-import { startSignIn } from "../src/signIn";
+import type { NotebookTarget } from "../src/mcp/api";
 import { NoteSync, type NoteItem, type RecentMap, type SentMap } from "../src/sync";
-import { approve, startFakeServer, type FakeServer } from "./fakeServer.mjs";
+import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
+import { signedInApi } from "./helpers";
 
-const fetchHttp: HttpSend = async (request) => {
-  const headers: Record<string, string> = { ...(request.headers ?? {}) };
-  if (request.contentType) headers["Content-Type"] = request.contentType;
-  const response = await fetch(request.url, { method: request.method, headers, body: request.body });
-  const seen: Record<string, string> = {};
-  response.headers.forEach((value, key) => (seen[key.toLowerCase()] = value));
-  return { status: response.status, headers: seen, text: await response.text() };
-};
-
-const SCOPES = "notebooks:read sources:read sources:write notes:read notes:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
 const journal: NotebookTarget = { extensionConnection: "conn_fake_browser_0001", authUserId: "0", notebookId: "nb-journal" };
 
 let server: FakeServer;
@@ -36,12 +22,7 @@ const sources = (): { id: string; title: string; content?: string; file?: boolea
 
 beforeEach(async () => {
   server = await startFakeServer();
-  let saved: StoredSession | null = null;
-  const flow = await startSignIn(fetchHttp, { resourceUrl: server.resource, clientName: "Test", scope: SCOPES, pageText: { done: "ok", refused: "no" } });
-  await approve(flow.url);
-  const session = new Session(fetchHttp, { load: () => saved, save: (next) => void (saved = next) }, server.resource);
-  session.adopt(await flow.finished);
-  const api = new ExtendLMApi(new McpClient(fetchHttp, server.resource, session, async () => undefined), fetchHttp, () => randomToken(18));
+  const api = await signedInApi(server);
   sent = {};
   sentNotes = {};
   recent = {};

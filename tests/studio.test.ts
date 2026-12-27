@@ -1,0 +1,193 @@
+// Against the fake server: new notebooks, files as sources, questions limited to chosen sources, and Studio
+// items from start to the file in the vault.
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { ExtendLMApi, NotebookTarget } from "../src/mcp/api";
+import { McpError } from "../src/mcp/errors";
+import { mindMapToMarkdown, readMindMap } from "../src/mindMap";
+import { safeFileName, StudioTracker, type StudioJob, type VaultFiles } from "../src/studio";
+import { STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
+import { NoteSync, type SentMap } from "../src/sync";
+import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
+import { signedInApi } from "./helpers";
+
+const research: NotebookTarget = { extensionConnection: "conn_fake_browser_0001", authUserId: "0", notebookId: "nb-research" };
+const journal: NotebookTarget = { ...research, notebookId: "nb-journal" };
+
+class MemoryVault implements VaultFiles {
+  folders = new Set<string>();
+  texts = new Map<string, string>();
+  binaries = new Map<string, Uint8Array>();
+  exists(path: string): boolean {
+    return this.texts.has(path) || this.binaries.has(path);
+  }
+  async ensureFolder(path: string): Promise<void> {
+    this.folders.add(path);
+  }
+  async writeText(path: string, text: string): Promise<void> {
+    this.texts.set(path, text);
+  }
+  async writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {
+    this.binaries.set(path, new Uint8Array(bytes));
+  }
+}
+
+let server: FakeServer;
+let api: ExtendLMApi;
+let vault: MemoryVault;
+let jobs: StudioJob[];
+let changes: string[];
+let tracker: StudioTracker;
+
+const bytes = (text: string): ArrayBuffer => new TextEncoder().encode(text).buffer;
+const sourcesOf = (index: number): { id: string; title: string }[] => server.state.notebooks["0"][index].sources;
+
+beforeEach(async () => {
+  server = await startFakeServer();
+  api = await signedInApi(server);
+  vault = new MemoryVault();
+  jobs = [];
+  changes = [];
+  tracker = new StudioTracker(api, jobs, vault, async () => undefined, async (job) => ({ ...research, notebookId: job.notebookId, authUserId: job.authUserId }), (job) => changes.push(job.status + ":" + (job.path ?? job.error ?? "")));
+});
+
+afterEach(async () => {
+  await server.close();
+});
+
+describe("notebooks", () => {
+  it("creates a notebook for the chosen account", async () => {
+    const created = await api.createNotebook({ extensionConnection: research.extensionConnection, authUserId: "1" }, "From the vault");
+    expect(created).toMatchObject({ title: "From the vault", sourceCount: 0 });
+    expect(server.state.notebooks["1"].map((notebook) => notebook.title)).toEqual(["Work", "From the vault"]);
+    expect((await api.notebooks({ extensionConnection: research.extensionConnection, authUserId: "1" })).map((notebook) => notebook.id)).toContain(created.id);
+  });
+});
+
+describe("files as sources", () => {
+  it("uploads a PDF and remembers every part it was split into", async () => {
+    server.state.documentParts = 2;
+    const sent: SentMap = {};
+    const sync = new NoteSync(api, sent, {}, {}, async () => undefined);
+    const item = (mtime: number) => ({ path: "Papers/Report.pdf", title: "Report", mtime, read: async () => "", file: { name: "Report.pdf", read: async () => bytes("%PDF-1") } });
+    expect(await sync.send(journal, [item(100)])).toMatchObject({ added: 1, failed: [] });
+    expect(sourcesOf(1).map((source) => source.title)).toEqual(["Report.pdf (part 1)", "Report.pdf (part 2)"]);
+    expect(sent["nb-journal"]["Papers/Report.pdf"].parts?.length).toBe(1);
+    const oldIds = sourcesOf(1).map((source) => source.id);
+    // A newer file replaces all the old parts.
+    expect(await sync.send(journal, [item(200)])).toMatchObject({ updated: 1 });
+    expect(sourcesOf(1).length).toBe(2);
+    expect(sourcesOf(1).some((source) => oldIds.includes(source.id))).toBe(false);
+  });
+
+  it("uploads a picture as it is and refuses it as a note", async () => {
+    const sync = new NoteSync(api, {}, {}, {}, async () => undefined);
+    const item = { path: "img/Chart.png", title: "Chart", mtime: 1, read: async () => "", file: { name: "Chart.png", read: async () => bytes("PNG") } };
+    expect(await sync.send(journal, [item])).toMatchObject({ added: 1 });
+    expect(sourcesOf(1).map((source) => source.title)).toEqual(["Chart.png"]);
+    const asNote = await sync.send(journal, [item], { kind: "note" });
+    expect(asNote.failed.map((failure) => (failure.error as McpError).detail.code)).toEqual(["note_needs_text"]);
+  });
+
+  it("lists sources and notes with their kind", async () => {
+    const noteId = await api.createNote(research, "A note", "text");
+    expect(await api.sources(research)).toEqual([
+      { id: "src-1", title: "Existing paper", kind: "source", ready: true },
+      { id: noteId, title: "A note", kind: "note", ready: true },
+    ]);
+  });
+});
+
+describe("questions limited to chosen sources", () => {
+  it("passes the selection on and answers from it", async () => {
+    const added = await api.addTextSource(research, "Second", "More text");
+    const answer = await api.ask(research, "Which one?", undefined, { sourceIds: [added.sourceId] });
+    expect(server.state.questions[0].source_ids).toEqual([added.sourceId]);
+    expect(answer.citations[0]?.sourceIds).toEqual([added.sourceId]);
+    await api.ask(research, "All of them?", undefined);
+    expect(server.state.questions[1].source_ids).toBeNull();
+  });
+});
+
+describe("Studio items", () => {
+  const start = async (tool: string, folder = "Studio"): Promise<StudioJob> => {
+    const info = STUDIO_KINDS.find((candidate) => candidate.tool === tool)!;
+    const options = Object.fromEntries(info.options.map((option) => [option.key, option.values[0]]));
+    const id = await api.generate(research, { tool, sourceIds: ["src-1"], language: "en", prompt: info.promptRequired ? "Summarise the sources." : undefined, options });
+    return tracker.track(research, id, info.kind, info.kind + " from test", folder);
+  };
+
+  it("starts every kind with its required options", async () => {
+    for (const info of STUDIO_KINDS) await start(info.tool);
+    expect(server.state.notebooks["0"][0].artifacts.filter((artifact) => artifact.lifecycle === "generating").map((artifact) => artifact.kind)).toEqual(STUDIO_KINDS.map((info) => info.kind));
+    expect(STUDIO_KINDS.every((info) => STUDIO_SAVE_FORMATS[info.kind])).toBe(true);
+  });
+
+  it("saves a report once it is ready, not before", async () => {
+    const job = await start("generate_report");
+    expect(await tracker.check()).toBe(1);
+    expect(job.status).toBe("generating");
+    expect(await tracker.check()).toBe(0);
+    expect(job.status).toBe("saved");
+    expect(job.path).toMatch(/^Studio\/.+\.md$/);
+    expect(vault.texts.get(job.path!)).toContain("Made by the fake server.");
+    expect(vault.folders.has("Studio")).toBe(true);
+    expect(changes).toEqual(["saved:" + job.path]);
+  });
+
+  it("turns a mind map into a note with a diagram and an outline", async () => {
+    server.state.artifactChecksBeforeReady = 1;
+    const job = await start("generate_mind_map", "");
+    await tracker.check();
+    const note = vault.texts.get(job.path!)!;
+    expect(job.path!.endsWith(".md")).toBe(true);
+    expect(note).toContain("```mermaid\nmindmap\n");
+    expect(note).toContain('n2["A #quot;quoted#quot; leaf"]');
+    expect(note).toContain("  - First branch\n    - A \"quoted\" leaf\n  - Second branch");
+  });
+
+  it("saves audio as the bytes it got and never overwrites a file", async () => {
+    const audio = { id: "art-audio", title: "Deep dive", kind: "audio" };
+    const first = await tracker.save(research, audio, "Audio");
+    const second = await tracker.save(research, audio, "Audio");
+    expect([first, second]).toEqual(["Audio/Deep dive.m4a", "Audio/Deep dive 2.m4a"]);
+    expect([...vault.binaries.get(first)!]).toEqual([0, 1, 2, 3, 250, 251, 252]);
+  });
+
+  it("marks an item that failed in Gemini Notebook", async () => {
+    server.state.failGeneration = true;
+    server.state.artifactChecksBeforeReady = 1;
+    const job = await start("generate_quiz");
+    expect(await tracker.check()).toBe(0);
+    expect(job).toMatchObject({ status: "failed", error: "generation_failed" });
+    expect(vault.texts.size).toBe(0);
+  });
+
+  it("lists and deletes Studio items", async () => {
+    expect(await api.artifacts(research)).toEqual([{ id: "art-audio", title: "Deep dive", kind: "audio", lifecycle: "ready" }]);
+    await api.deleteArtifact(research, "art-audio");
+    expect(await api.artifacts(research)).toEqual([]);
+  });
+});
+
+describe("mind maps", () => {
+  it("rejects what is not a tree of names", () => {
+    expect(readMindMap({ name: "Root", children: [{ name: "A" }] })).toEqual({ name: "Root", children: [{ name: "A" }] });
+    expect(readMindMap({ title: "Root" })).toBeNull();
+    expect(readMindMap({ name: "Root", children: "no" })).toBeNull();
+    expect(readMindMap([{ name: "Root" }])).toBeNull();
+  });
+
+  it("writes only the outline when the map is too big to draw", () => {
+    const big = { name: "Root", children: Array.from({ length: 500 }, (_unused, index) => ({ name: "Leaf " + index })) };
+    const note = mindMapToMarkdown(big);
+    expect(note).not.toContain("mermaid");
+    expect(note.split("\n").filter((line) => line.startsWith("  - ")).length).toBe(500);
+  });
+
+  it("makes safe file names", () => {
+    expect(safeFileName('Q3: "plans" / ideas #1?')).toBe("Q3 plans ideas 1");
+    expect(safeFileName("   ")).toBe("Untitled");
+  });
+});

@@ -1,11 +1,16 @@
-// Texts by key. English is complete; another locale may leave keys out and falls back to English.
+// Texts by key, in the language Obsidian runs in. Anything a locale lacks falls back to English.
 
+import de from "./locales/de";
 import en from "./locales/en";
+import es from "./locales/es";
+import fr from "./locales/fr";
+import zh from "./locales/zh";
 
 export type MessageKey = keyof typeof en;
 type Messages = Partial<Record<MessageKey, string>>;
 
-const locales: Record<string, Messages> = { en };
+// Obsidian's language codes; a regional one ("es-419", "zh-TW") uses its base language.
+const locales: Record<string, Messages> = { en, de, es, fr, zh };
 let active: Messages = en;
 
 /** Picks the locale for Obsidian's language code ("de", "pt-BR"). */

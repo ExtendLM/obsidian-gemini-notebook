@@ -1,5 +1,5 @@
 // The plugin's whole flow in a real Obsidian, against the fake server: sign in, choose a notebook, send notes
-// (new, unchanged, several, changed, as a note), ask, settings, sign out.
+// (new, unchanged, several, changed, as a note), ask, sources and Studio in the sidebar, settings, sign out.
 //
 // Needs an Obsidian that was started with --remote-debugging-port=9333 on a THROWAWAY vault with community
 // plugins allowed, and "npm run build" done. The script installs the build into that vault's
@@ -103,7 +103,7 @@ try {
   `);
   assert.ok(loaded, "the plugin did not load");
   assert.equal(loaded.signedIn, false);
-  assert.equal(loaded.commands, 9);
+  assert.equal(loaded.commands, 11);
   step("plugin loads with its commands");
 
   const link = await inObsidian(`
@@ -132,7 +132,8 @@ try {
     return { accountNames, notebookNames, saved: await choosing };
   `);
   assert.deepEqual(chosen.accountNames, ["first@example.com", "Google account 2"]);
-  assert.equal(chosen.notebookNames.length, 3);
+  assert.equal(chosen.notebookNames.length, 4);
+  assert.equal(chosen.notebookNames[0], "+ New notebook…");
   assert.deepEqual(chosen.saved, { id: "nb-journal", title: "Journal", emoji: "", authUserId: "0" });
   step('choose the account and the notebook (account 0 kept as "0")');
 
@@ -162,7 +163,7 @@ try {
     return { count: files.length, question, summary: notices().find((text) => /added/.test(text)) };
   `);
   assert.equal(batch.count, 3);
-  assert.match(batch.question, /Send 2 notes to “Journal”/);
+  assert.match(batch.question, /Send 2 files to “Journal”/);
   assert.match(batch.summary, /1 added, 0 updated, 1 unchanged/);
   assert.match(batch.summary, /1 exported by ExtendLM skipped/);
   assert.deepEqual(journal().map((source) => source.title), ["Alpha", "Beta"]);
@@ -214,6 +215,43 @@ try {
   assert.ok(server.state.questions[1].conversation_id, "the follow-up did not continue the conversation");
   step("ask in the sidebar, with citations and a follow-up");
 
+  const panels = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const status = await wait(() => view.querySelector(".extendlm-status.is-connected .extendlm-status-text")?.innerText);
+    const headers = [...view.querySelectorAll(".extendlm-section-header")];
+    headers[0].click();
+    const sources = await wait(() => { const rows = [...view.querySelectorAll(".extendlm-source")]; return rows.length ? rows.map((row) => row.innerText.replace(/\\s+/g, " ").trim()) : null; });
+    // One source is switched off: the next question is limited to the others.
+    view.querySelector(".extendlm-source input").click();
+    await sleep(300);
+    view.querySelector(".extendlm-input").value = "Only some sources?";
+    view.querySelector(".extendlm-ask").click();
+    await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === 3, 30000);
+    view.querySelector(".extendlm-source input").click();
+    await sleep(300);
+    // A mind map is started from the Studio section and saved once it is ready.
+    await plugin.generate({ info: { kind: "mind_map", tool: "generate_mind_map", options: [], promptRequired: false, icon: "git-fork" }, options: {}, prompt: "", language: "en", folder: FOLDER });
+    const pendingText = await wait(() => view.querySelector(".extendlm-status-activity")?.innerText);
+    await plugin.checkStudio();
+    await plugin.checkStudio();
+    const job = plugin.settings.jobs[plugin.settings.jobs.length - 1];
+    const saved = job.path ? await app.vault.adapter.read(job.path) : "";
+    headers[1].click();
+    const artifacts = await wait(() => { const rows = [...view.querySelectorAll(".extendlm-artifact-title")]; return rows.length ? rows.map((row) => row.innerText) : null; });
+    return { status, sources, pendingText, job: { status: job.status, path: job.path }, saved, artifacts };
+  `);
+  assert.equal(panels.status, "Connected to your browser");
+  assert.equal(panels.sources.length, 3);
+  assert.ok(panels.sources.some((row) => row.endsWith("Note")), "the note is not marked in the source list");
+  assert.equal(server.state.questions[2].source_ids.length, 2);
+  assert.match(panels.pendingText, /1 Studio item is being made/);
+  assert.equal(panels.job.status, "saved");
+  assert.match(panels.job.path, /^ExtendLM plugin test\/.+\.md$/);
+  assert.ok(panels.saved.includes("mindmap") && panels.saved.includes("- First branch"), "the mind map note has no diagram or outline");
+  assert.equal(panels.artifacts.length, 1);
+  step("sidebar: status, sources with a switch, a mind map made and saved");
+
   const settings = await inObsidian(`
     app.setting.open();
     app.setting.openTabById("extendlm");
@@ -222,7 +260,7 @@ try {
     app.setting.close();
     return names;
   `);
-  assert.equal(settings.length, 7);
+  assert.equal(settings.length, 10);
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
   step("settings tab lists its rows");
 

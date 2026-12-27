@@ -44,6 +44,9 @@ class AccountModal extends SuggestModal<Account> {
   }
 }
 
+/** The picker's first entry; choosing it means "make a new notebook". */
+export const NEW_NOTEBOOK: Notebook = Object.freeze({ id: "", title: "", emoji: "", sourceCount: 0 });
+
 class NotebookModal extends FuzzySuggestModal<Notebook> {
   private settled = false;
 
@@ -57,10 +60,11 @@ class NotebookModal extends FuzzySuggestModal<Notebook> {
   }
 
   getItems(): Notebook[] {
-    return this.notebooks;
+    return [NEW_NOTEBOOK, ...this.notebooks];
   }
 
   getItemText(notebook: Notebook): string {
+    if (notebook === NEW_NOTEBOOK) return "+ " + t("pick_notebook_new");
     const title = (notebook.emoji ? notebook.emoji + " " : "") + (notebook.title || t("notebook_untitled"));
     return title + "  ·  " + tCount("pick_notebook_sources", notebook.sourceCount);
   }

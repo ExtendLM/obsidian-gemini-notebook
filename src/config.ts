@@ -6,12 +6,16 @@ export const CLIENT_NAME = "Obsidian (ExtendLM plugin)";
 /** What the plugin asks for at sign-in: only what its features use. */
 export const SCOPES = [
   "notebooks:read",
+  "notebooks:write",
   "sources:read",
   "sources:write",
   "notes:read",
   "notes:write",
   "chat:read",
   "chat:write",
+  "artifacts:read",
+  "artifacts:create",
+  "artifacts:write",
   "exports:create",
   "exports:download",
   "tasks:read",

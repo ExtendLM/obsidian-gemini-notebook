@@ -2,26 +2,15 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { citationLines } from "../src/answerText";
 import { ExtendLMApi, type NotebookTarget } from "../src/mcp/api";
 import { McpClient } from "../src/mcp/client";
 import { McpError } from "../src/mcp/errors";
-import type { HttpSend } from "../src/mcp/http";
 import { randomToken } from "../src/mcp/pkce";
 import { Session, type SessionStore, type StoredSession } from "../src/mcp/session";
 import { startSignIn } from "../src/signIn";
 import { approve, startFakeServer, type FakeServer } from "./fakeServer.mjs";
+import { ALL_SCOPES, fetchHttp } from "./helpers";
 
-const fetchHttp: HttpSend = async (request) => {
-  const headers: Record<string, string> = { ...(request.headers ?? {}) };
-  if (request.contentType) headers["Content-Type"] = request.contentType;
-  const response = await fetch(request.url, { method: request.method, headers, body: request.body });
-  const seen: Record<string, string> = {};
-  response.headers.forEach((value, key) => (seen[key.toLowerCase()] = value));
-  return { status: response.status, headers: seen, text: await response.text() };
-};
-
-const ALL_SCOPES = "notebooks:read sources:read sources:write notes:read notes:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
 const pageText = { done: "Signed in", refused: "Not approved" };
 
 class MemoryStore implements SessionStore {
@@ -153,7 +142,7 @@ describe("asking", () => {
     expect(answer.conversationId).toMatch(/^conv-/);
     expect(answer.text).toBe("Answer to: What is this about? [1]. It rests on the notebook.");
     expect(answer.citations).toEqual([{ number: 1, sourceIds: ["src-1"], text: "quoted text" }]);
-    expect(citationLines(answer, await api.sourceTitles(research))).toEqual(["[1] Existing paper"]);
+    expect((await api.sourceTitles(research)).get(answer.citations[0].sourceIds[0])).toBe("Existing paper");
     await api.ask(research, "And then?", answer.conversationId);
     expect(server.state.questions[1]).toMatchObject({ question: "And then?", conversation_id: answer.conversationId });
   });

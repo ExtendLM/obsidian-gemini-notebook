@@ -13,6 +13,23 @@ const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
 const CONNECTION = "conn_fake_browser_0001";
 
+// Generating tools: the kind each makes and the options it refuses to go without.
+const GENERATORS = {
+  generate_audio_overview: { kind: "audio", required: ["format", "length"] },
+  generate_video_overview: { kind: "video", required: ["format"] },
+  generate_report: { kind: "report", required: ["format", "prompt"] },
+  generate_quiz: { kind: "quiz", required: ["count", "difficulty"] },
+  generate_flashcards: { kind: "flashcards", required: ["count", "difficulty"] },
+  generate_mind_map: { kind: "mind_map", required: [] },
+  generate_slide_deck: { kind: "slide_deck", required: ["format", "length"] },
+  generate_infographic: { kind: "infographic", required: ["orientation", "visual_style", "detail_level"] },
+};
+const UPLOAD_NAMES = {
+  prepare_file_source_upload: /^[^/\\]+\.(txt|md|docx|csv|png|jpe?g|gif|webp|mp3|m4a|wav|mp4)$/i,
+  prepare_pdf_source_upload: /^[^/\\]+\.pdf$/i,
+  prepare_epub_source_upload: /^[^/\\]+\.epub$/i,
+};
+
 const TOOL_SCOPES = {
   extension_status: ["notebooks:read"],
   list_notebook_users: ["notebooks:read"],
@@ -22,13 +39,25 @@ const TOOL_SCOPES = {
   list_notebook_notes: ["notebooks:read", "notes:read"],
   update_note: ["notebooks:read", "notes:read", "notes:write"],
   create_note: ["notebooks:read", "notes:write", "tasks:read", "tasks:write"],
+  create_notebook: ["notebooks:write", "tasks:read", "tasks:write"],
+  prepare_pdf_source_upload: ["sources:write", "exports:create"],
+  prepare_epub_source_upload: ["sources:write", "exports:create"],
+  add_pdf_source: ["notebooks:read", "sources:write", "exports:download", "tasks:read", "tasks:write"],
+  add_epub_source: ["notebooks:read", "sources:write", "exports:download", "tasks:read", "tasks:write"],
+  list_notebook_artifacts: ["notebooks:read", "artifacts:read"],
+  export_artifact: ["notebooks:read", "artifacts:read", "exports:create", "exports:download", "tasks:read", "tasks:write"],
+  get_export_download: ["exports:download"],
+  delete_artifact: ["notebooks:read", "artifacts:read", "artifacts:write"],
+  ...Object.fromEntries(Object.keys(GENERATORS).map((tool) => [tool, ["notebooks:read", "artifacts:create", "tasks:read", "tasks:write"]])),
   add_text_source: ["notebooks:read", "sources:write", "tasks:read", "tasks:write"],
   prepare_file_source_upload: ["sources:write", "exports:create"],
   add_file_source: ["notebooks:read", "sources:write", "exports:download", "tasks:read", "tasks:write"],
   ask_notebook: ["notebooks:read", "chat:write", "tasks:read", "tasks:write"],
 };
-const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "ask_notebook", "create_note"]);
-const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
+const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "add_pdf_source", "add_epub_source", "ask_notebook", "create_note", "create_notebook", "export_artifact", ...Object.keys(GENERATORS)]);
+// Task tools that take no idempotency key.
+const KEYLESS_TASKS = new Set(["ask_notebook", "export_artifact"]);
+const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "create_notebook", "prepare_pdf_source_upload", "prepare_epub_source_upload", "add_pdf_source", "add_epub_source", "list_notebook_artifacts", "export_artifact", "delete_artifact", ...Object.keys(GENERATORS), "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
 
 const token = (prefix) => prefix + randomBytes(24).toString("base64url");
 const isLoopback = (url) => url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
@@ -44,12 +73,18 @@ export const startFakeServer = async (port = 0) => {
     users: [{ auth_user_id: "0", is_selected: true, email: "first@example.com" }, { auth_user_id: "1", is_selected: false }],
     notebooks: {
       "0": [
-        { id: "nb-research", title: "Research", emoji: "🔬", sources: [{ id: "src-1", title: "Existing paper" }], notes: [] },
+        { id: "nb-research", title: "Research", emoji: "🔬", sources: [{ id: "src-1", title: "Existing paper" }], notes: [], artifacts: [{ id: "art-audio", title: "Deep dive", kind: "audio", lifecycle: "ready", checks: 0 }] },
         { id: "nb-journal", title: "Journal", emoji: "", sources: [], notes: [] },
         { id: "nb-recipes", title: "Recipes", emoji: "🍲", sources: [], notes: [] },
       ],
       "1": [{ id: "nb-work", title: "Work", emoji: "", sources: [], notes: [] }],
     },
+    // A PDF or EPUB becomes this many sources.
+    documentParts: 1,
+    // A generated item is ready once the Studio list was read this many times.
+    artifactChecksBeforeReady: 2,
+    failGeneration: false,
+    exports: {},
     questions: [],
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
     addedTexts: {},
@@ -63,7 +98,8 @@ export const startFakeServer = async (port = 0) => {
     requests: [],
   };
   let origin = "";
-  let nextId = 1;
+  // Above the ids of what the notebooks start with.
+  let nextId = 10;
 
   const send = (res, status, body, headers = {}) => {
     const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -86,7 +122,22 @@ export const startFakeServer = async (port = 0) => {
   };
   const challenge = (extra) => "Bearer " + extra + "resource_metadata=\"" + origin + "/.well-known/oauth-protected-resource/mcp\"";
 
-  const notebook = (args) => (state.notebooks[args.auth_user_id] || []).find((candidate) => candidate.id === args.notebook_id);
+  const notebook = (args) => {
+    const found = (state.notebooks[args.auth_user_id] || []).find((candidate) => candidate.id === args.notebook_id);
+    if (found) {
+      found.notes ??= [];
+      found.artifacts ??= [];
+    }
+    return found;
+  };
+  const exportedContent = (artifact) => {
+    if (artifact.kind === "mind_map") return { mime: "application/json; charset=utf-8", extension: "json", bytes: Buffer.from(JSON.stringify({ name: artifact.title, children: [{ name: "First branch", children: [{ name: "A \"quoted\" leaf" }] }, { name: "Second branch" }] })) };
+    if (artifact.kind === "audio") return { mime: "audio/mp4", extension: "m4a", bytes: Buffer.from([0, 1, 2, 3, 250, 251, 252]) };
+    if (artifact.kind === "infographic") return { mime: "image/png", extension: "png", bytes: Buffer.from([137, 80, 78, 71]) };
+    if (artifact.kind === "slide_deck") return { mime: "application/pdf", extension: "pdf", bytes: Buffer.from("%PDF-fake") };
+    if (artifact.kind === "video") return { mime: "video/mp4", extension: "mp4", bytes: Buffer.from([9, 8, 7]) };
+    return { mime: "text/markdown; charset=utf-8", extension: "md", bytes: Buffer.from("# " + artifact.title + "\n\nMade by the fake server.\n") };
+  };
 
   const runTool = (name, args) => {
     if (NEEDS_BROWSER.has(name)) {
@@ -109,12 +160,33 @@ export const startFakeServer = async (port = 0) => {
       note.content = args.content;
       return toolOk({ item: { notebook_id: args.notebook_id, note_id: note.id, title: note.title } });
     }
-    if (name === "list_notebooks" || name === "list_notebook_sources" || name === "list_notebook_notes") {
+    if (name === "get_export_download") {
+      const exported = state.exports[args.resource_id];
+      if (!exported) return toolError("resource_not_found");
+      return toolOk({ download_url: origin + "/download/" + args.resource_id, filename: exported.filename, mime_type: exported.mime, byte_size: exported.bytes.length, download_expires_at_unix_ms: Date.now() + 600000 });
+    }
+    if (name === "delete_artifact") {
+      const target = notebook(args);
+      const index = target ? target.artifacts.findIndex((artifact) => artifact.id === args.artifact_id) : -1;
+      if (index < 0) return toolError("artifact_not_found");
+      target.artifacts.splice(index, 1);
+      return toolOk({ notebook_id: target.id, artifact_id: args.artifact_id, deleted: true });
+    }
+    if (name === "list_notebook_artifacts") {
+      // Reading the list is how time passes for items still being generated.
+      for (const artifact of notebook(args)?.artifacts || []) {
+        if (artifact.lifecycle === "generating" && ++artifact.checks >= state.artifactChecksBeforeReady) artifact.lifecycle = state.failGeneration ? "failed" : "ready";
+      }
+    }
+    if (name === "list_notebooks" || name === "list_notebook_sources" || name === "list_notebook_notes" || name === "list_notebook_artifacts") {
       const all = name === "list_notebooks"
         ? (state.notebooks[args.auth_user_id] || []).map((item) => ({ id: item.id, title: item.title, emoji: item.emoji, source_count: item.sources.length }))
         : name === "list_notebook_notes"
           ? (notebook(args)?.notes || []).map((item) => ({ id: item.id, notebook_id: args.notebook_id, title: item.title }))
-          : (notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready" }));
+          : name === "list_notebook_artifacts"
+            ? (notebook(args)?.artifacts || []).map((item) => ({ id: item.id, title: item.title, type_code: 1, kind: item.kind, lifecycle: item.lifecycle, is_generating: item.lifecycle === "generating", is_ready: item.lifecycle === "ready", source_ids: [] }))
+            // Like Gemini Notebook, the source list also holds the notebook's notes.
+            : [...(notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "source" })), ...(notebook(args)?.notes || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "note" }))];
       if (name !== "list_notebooks" && !notebook(args)) return toolError("notebook_not_found");
       const start = args.cursor ? Number(args.cursor.replace("page_", "")) : 0;
       const size = Math.min(args.limit || 200, state.pageSize);
@@ -129,22 +201,23 @@ export const startFakeServer = async (port = 0) => {
       target.sources.splice(index, 1);
       return toolOk({ notebook_id: target.id, source_id: args.source_id, deleted: true });
     }
-    if (name === "prepare_file_source_upload") {
-      if (!/^[^/\\]+\.(txt|md)$/i.test(args.filename || "")) return toolError("invalid_arguments");
+    if (UPLOAD_NAMES[name]) {
+      if (!UPLOAD_NAMES[name].test(args.filename || "")) return toolError("invalid_arguments");
+      const mime = name === "prepare_pdf_source_upload" ? "application/pdf" : name === "prepare_epub_source_upload" ? "application/epub+zip" : "application/octet-stream";
       const resourceId = token("exp_");
-      state.uploads[resourceId] = { filename: args.filename, authorization: "Bearer " + token("upload_capability_"), bytes: null };
+      state.uploads[resourceId] = { filename: args.filename, authorization: "Bearer " + token("upload_capability_"), bytes: null, mime };
       return toolOk({
         resource_id: resourceId,
         method: "PUT",
         upload_url: origin + "/upload/" + resourceId,
         required_headers: {
           Authorization: state.uploads[resourceId].authorization,
-          "Content-Type": "application/octet-stream",
+          "Content-Type": mime,
           "Content-Disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(args.filename),
         },
         upload_expires_at_unix_ms: Date.now() + 600000,
         max_bytes: 268435456,
-        expected_mime_type: "application/octet-stream",
+        expected_mime_type: mime,
         filename: args.filename,
       });
     }
@@ -154,8 +227,41 @@ export const startFakeServer = async (port = 0) => {
   // What a task tool does when it completes. Returns the tool result (success or error).
   const finishTask = (name, args) => {
     if (!state.extensionConnected) return { failed: "extension_disconnected" };
+    if (name === "create_notebook") {
+      const created = { id: "nb-new-" + nextId++, title: args.title, emoji: "", sources: [], notes: [], artifacts: [] };
+      (state.notebooks[args.auth_user_id] ??= []).push(created);
+      return { result: toolOk({ item: { notebook_id: created.id, title: created.title } }) };
+    }
     const target = notebook(args);
     if (!target) return { failed: "notebook_not_found" };
+    if (GENERATORS[name]) {
+      const ready = new Set([...target.sources, ...target.notes].map((item) => item.id));
+      if (args.source_ids.some((id) => !ready.has(id))) return { failed: "source_not_found" };
+      const artifact = { id: "art-" + nextId++, title: GENERATORS[name].kind.replace("_", " ") + " " + nextId, kind: GENERATORS[name].kind, lifecycle: "generating", checks: 0, request: args };
+      target.artifacts.push(artifact);
+      return { result: toolOk({ artifact_id: artifact.id, status: "generating" }) };
+    }
+    if (name === "export_artifact") {
+      const artifact = target.artifacts.find((candidate) => candidate.id === args.artifact_id);
+      if (!artifact) return { failed: "artifact_not_found" };
+      if (artifact.kind !== args.artifact_kind) return { failed: "artifact_kind_mismatch" };
+      if (artifact.lifecycle !== "ready") return { failed: "artifact_not_ready" };
+      const content = exportedContent(artifact);
+      const resourceId = token("exp_");
+      state.exports[resourceId] = { filename: artifact.title + "." + (args.format === "json" ? "json" : content.extension), mime: content.mime, bytes: content.bytes };
+      return { result: toolOk({ resource_id: resourceId, filename: state.exports[resourceId].filename, mime_type: content.mime, byte_size: content.bytes.length, sha256: "0".repeat(64), delivery: "resource", resource_expires_at_unix_ms: Date.now() + 900000 }) };
+    }
+    if (name === "add_pdf_source" || name === "add_epub_source") {
+      const upload = state.uploads[args.resource_id];
+      if (!upload || upload.bytes === null) return { failed: "resource_not_ready" };
+      const ids = [];
+      for (let part = 1; part <= state.documentParts; part++) {
+        const source = { id: "src-" + nextId++, title: upload.filename + (state.documentParts > 1 ? " (part " + part + ")" : ""), file: true, size: upload.bytes.length };
+        target.sources.push(source);
+        ids.push(source.id);
+      }
+      return { result: toolOk({ notebook_id: target.id, resource_id: args.resource_id, filename: upload.filename, source_ids: ids, part_count: ids.length, created_source_count: ids.length, failed_part_count: 0, split: ids.length > 1, complete: true, limit_reached: false }) };
+    }
     if (name === "add_text_source") {
       const remembered = JSON.stringify([target.id, args.title, args.content]);
       if (!state.addedTexts[remembered]) {
@@ -173,13 +279,15 @@ export const startFakeServer = async (port = 0) => {
     if (name === "add_file_source") {
       const upload = state.uploads[args.resource_id];
       if (!upload || upload.bytes === null) return { failed: "resource_not_ready" };
-      const source = { id: "src-" + nextId++, title: upload.filename, content: upload.bytes.toString("utf8"), file: true };
+      const source = { id: "src-" + nextId++, title: upload.filename, content: upload.bytes.toString("utf8"), file: true, size: upload.bytes.length };
       target.sources.push(source);
       return { result: toolOk({ notebook_id: target.id, resource_id: args.resource_id, filename: upload.filename, source_id: source.id, status: "added" }) };
     }
-    const first = target.sources[0];
+    const known = new Set([...target.sources, ...target.notes].map((item) => item.id));
+    if (args.source_ids && args.source_ids.some((id) => !known.has(id))) return { failed: "source_not_found" };
+    const first = target.sources.find((source) => !args.source_ids || args.source_ids.includes(source.id));
     const answer = "Answer to: " + args.question + (first ? " [1]" : "") + ". It rests on the notebook.";
-    state.questions.push({ notebook_id: target.id, question: args.question, conversation_id: args.conversation_id || null });
+    state.questions.push({ notebook_id: target.id, question: args.question, conversation_id: args.conversation_id || null, source_ids: args.source_ids || null });
     return {
       // The real server's shape: the data itself as structuredContent.
       result: toolOk({
@@ -253,7 +361,13 @@ export const startFakeServer = async (port = 0) => {
     if (!TASK_TOOLS.has(params.name)) return rpcStream(res, message.id, runTool(params.name, args));
 
     if (!meta[META_CAPABILITIES].extensions || !meta[META_CAPABILITIES].extensions[TASKS_EXTENSION]) return rpcError(res, 200, message.id, -32602, "This fake only runs task tools as tasks");
-    if (params.name !== "ask_notebook") {
+    if (GENERATORS[params.name]) {
+      const missing = GENERATORS[params.name].required.filter((key) => typeof args[key] !== "string" || !args[key].trim());
+      const sourcesGiven = Array.isArray(args.source_ids) && args.source_ids.length > 0;
+      if (missing.length > 0 || !sourcesGiven || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(args.language || "") || (args.prompt !== undefined && !/\S/.test(args.prompt))) return rpcStream(res, message.id, toolError("invalid_arguments"));
+    }
+    if (params.name === "create_notebook" && (!args.title || args.title.length > 250)) return rpcStream(res, message.id, toolError("invalid_arguments"));
+    if (!KEYLESS_TASKS.has(params.name)) {
       if (!/^[!-~]{16,128}$/.test(args.idempotency_key || "")) return rpcStream(res, message.id, toolError("invalid_arguments"));
       if (params.name === "add_text_source" && (!args.title || args.title.length > 1024 || typeof args.content !== "string" || args.content.length > 100000)) return rpcStream(res, message.id, toolError("invalid_arguments"));
       if (params.name === "create_note" && (!args.title || args.title.length > 250 || typeof args.content !== "string" || args.content.length > 100000)) return rpcStream(res, message.id, toolError("invalid_arguments"));
@@ -360,11 +474,17 @@ export const startFakeServer = async (port = 0) => {
         if (url.pathname.startsWith("/oauth/")) return handleOAuth(req, res, url, body.toString("utf8"));
         if (url.pathname.startsWith("/upload/") && req.method === "PUT") {
           const upload = state.uploads[url.pathname.slice("/upload/".length)];
-          if (!upload || req.headers.authorization !== upload.authorization || req.headers["content-type"] !== "application/octet-stream" || !(req.headers["content-disposition"] || "").startsWith("attachment;")) return send(res, 403, "Upload refused");
+          if (!upload || req.headers.authorization !== upload.authorization || req.headers["content-type"] !== upload.mime || !(req.headers["content-disposition"] || "").startsWith("attachment;")) return send(res, 403, "Upload refused");
           upload.bytes = body;
           return send(res, 201, {});
         }
-        if (url.pathname === "/__state") return send(res, 200, { ...state, tasks: undefined, idempotency: undefined, uploads: Object.fromEntries(Object.entries(state.uploads).map(([id, upload]) => [id, { filename: upload.filename, size: upload.bytes ? upload.bytes.length : null }])) });
+        if (url.pathname.startsWith("/download/") && req.method === "GET") {
+          const exported = state.exports[url.pathname.slice("/download/".length)];
+          if (!exported) return send(res, 404, "Not found");
+          res.writeHead(200, { "Content-Type": exported.mime, "Content-Length": exported.bytes.length });
+          return res.end(exported.bytes);
+        }
+        if (url.pathname === "/__state") return send(res, 200, { ...state, exports: undefined, tasks: undefined, idempotency: undefined, uploads: Object.fromEntries(Object.entries(state.uploads).map(([id, upload]) => [id, { filename: upload.filename, size: upload.bytes ? upload.bytes.length : null }])) });
         if (url.pathname === "/__set" && req.method === "POST") { Object.assign(state, JSON.parse(body.toString("utf8"))); return send(res, 200, {}); }
         return send(res, 404, "Not found");
       } catch (error) {

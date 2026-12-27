@@ -1,19 +1,27 @@
-// The sidebar: the notebook in use, a chat with it, and the option to bring the open note along.
+// The sidebar: the notebook in use, the status of the way to the browser, the notebook's sources and Studio
+// items, and a chat with it that can bring the open note and other files along.
 
 import { ItemView, MarkdownRenderer, MarkdownView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
 
-import { citationLines } from "../answerText";
-import { CHAT_VIEW_TYPE, EXTENSION_URL } from "../config";
+import { CHAT_VIEW_TYPE } from "../config";
 import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
+import { isSendable } from "../main";
 import { normalizeMath } from "../mathText";
-import type { Answer } from "../mcp/api";
 import { isMcpError } from "../mcp/errors";
-import { describeError } from "../messages";
-import { notebookLabel } from "../settings";
+import { describeError, errorHelp } from "../messages";
+import { notebookLabel, type SavedTurn } from "../settings";
+import { pickVaultFile } from "./fileSuggest";
+import { SourcesPanel } from "./sourcesPanel";
+import { renderStatus } from "./statusPanel";
+import { StudioPanel } from "./studioPanel";
 
 const QUESTION_MAX_CHARS = 10_000;
 const QUOTE_MAX_CHARS = 260;
+const STATUS_CHECK_MS = 60_000;
+
+/** What a plugin change touched, so only that part of the sidebar reads the server again. */
+export type RefreshScope = "sources" | "studio";
 
 interface Turn {
   question: string;
@@ -27,11 +35,16 @@ export class ChatView extends ItemView {
   private conversation: { notebookId: string; id: string | undefined } | null = null;
   private abort: AbortController | null = null;
   private shownNotebookId: string | undefined;
+  /** Files picked with @, sent along with every question until removed. */
+  private contextFiles: TFile[] = [];
 
   private notebookButton: HTMLButtonElement | null = null;
-  private bannerEl: HTMLElement | null = null;
+  private notebookLabelEl: HTMLElement | null = null;
+  private statusEl: HTMLElement | null = null;
+  private sourcesPanel: SourcesPanel | null = null;
+  private studioPanel: StudioPanel | null = null;
   private feedEl: HTMLElement | null = null;
-  private chipEl: HTMLButtonElement | null = null;
+  private chipsEl: HTMLElement | null = null;
   private inputEl: HTMLTextAreaElement | null = null;
   private askButton: HTMLButtonElement | null = null;
 
@@ -60,55 +73,76 @@ export class ChatView extends ItemView {
     root.addClass("extendlm-chat");
 
     const header = root.createDiv({ cls: "extendlm-chat-header" });
-    this.notebookButton = header.createEl("button", { cls: "extendlm-notebook-button" });
+    // The notebook in use reads as a selector; the "+" next to it makes a new notebook.
+    this.notebookButton = header.createEl("button", { cls: "extendlm-notebook-button", attr: { "aria-label": t("command_choose_notebook") } });
+    this.notebookLabelEl = this.notebookButton.createSpan({ cls: "extendlm-notebook-label" });
+    setIcon(this.notebookButton.createSpan({ cls: "extendlm-notebook-chevron" }), "chevrons-up-down");
     this.registerDomEvent(this.notebookButton, "click", () => void this.plugin.chooseNotebook().catch((error: unknown) => this.plugin.report(error)));
-    const newChat = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("chat_new") } });
-    setIcon(newChat, "plus");
-    this.registerDomEvent(newChat, "click", () => this.reset());
+    const newNotebook = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("pick_notebook_new") } });
+    setIcon(newNotebook, "plus");
+    this.registerDomEvent(newNotebook, "click", () => void this.plugin.newNotebook().catch((error: unknown) => this.plugin.report(error)));
 
-    this.bannerEl = root.createDiv({ cls: "extendlm-banner" });
+    this.statusEl = root.createDiv({ cls: "extendlm-status" });
+    this.sourcesPanel = new SourcesPanel(root.createDiv({ cls: "extendlm-section" }), this.plugin);
+    this.studioPanel = new StudioPanel(root.createDiv({ cls: "extendlm-section" }), this.plugin);
     this.feedEl = root.createDiv({ cls: "extendlm-feed" });
 
     const footer = root.createDiv({ cls: "extendlm-footer" });
-    this.chipEl = footer.createEl("button", { cls: "extendlm-chip" });
-    setTooltip(this.chipEl, t("chat_include_note_hint"));
-    this.registerDomEvent(this.chipEl, "click", () => {
-      this.plugin.settings.includeActiveNote = !this.plugin.settings.includeActiveNote;
-      void this.plugin.saveSettings();
-      this.renderChip();
-    });
-    this.inputEl = footer.createEl("textarea", { cls: "extendlm-input", attr: { placeholder: t("chat_placeholder"), rows: "3", maxlength: String(QUESTION_MAX_CHARS) } });
+    this.chipsEl = footer.createDiv({ cls: "extendlm-chips" });
+    const inputRow = footer.createDiv({ cls: "extendlm-input-row" });
+    this.inputEl = inputRow.createEl("textarea", { cls: "extendlm-input", attr: { placeholder: t("chat_placeholder"), rows: "2", maxlength: String(QUESTION_MAX_CHARS) } });
     this.registerDomEvent(this.inputEl, "keydown", (event) => {
-      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      if (event.isComposing) return;
+      if (event.key === "@" && this.startsWord()) {
+        event.preventDefault();
+        void this.addContextFile();
+        return;
+      }
+      if (event.key !== "Enter" || event.shiftKey) return;
       event.preventDefault();
       void this.ask();
     });
-    this.askButton = footer.createEl("button", { cls: "mod-cta extendlm-ask" });
+    const newChat = inputRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("chat_new") } });
+    setIcon(newChat, "message-square-plus");
+    this.registerDomEvent(newChat, "click", () => this.newChat());
+    this.askButton = inputRow.createEl("button", { cls: "mod-cta extendlm-ask" });
     this.registerDomEvent(this.askButton, "click", () => {
       if (this.abort) this.abort.abort();
       else void this.ask();
     });
 
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.renderChip()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.renderChips()));
+    // The status line follows the browser: asking the server about it is free of charge.
+    this.registerInterval(
+      window.setInterval(() => {
+        if (this.contentEl.isShown() && this.plugin.session.isSignedIn() && !this.abort) void this.plugin.checkStatus();
+      }, STATUS_CHECK_MS),
+    );
     this.refresh();
+    void this.plugin.checkStatus();
   }
 
   override async onClose(): Promise<void> {
     this.abort?.abort();
   }
 
-  /** Brings the header, the sign-in notice and the controls up to date; called when the plugin's state changes. */
-  refresh(): void {
+  /** Brings the sidebar up to date; called when the plugin's state changes. */
+  refresh(scope?: RefreshScope): void {
     const notebook = this.plugin.settings.notebook;
     if (notebook?.id !== this.shownNotebookId) {
       this.shownNotebookId = notebook?.id;
-      this.reset();
+      this.restoreChat();
     }
-    this.notebookButton?.setText(notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("chat_choose_notebook"));
-    this.renderBanner();
-    this.renderChip();
+    this.notebookLabelEl?.setText(notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("chat_choose_notebook"));
+    this.renderStatus();
+    this.sourcesPanel?.refresh(scope === "sources");
+    this.studioPanel?.refresh(scope === "studio");
+    this.renderChips();
     this.renderControls();
-    if (this.turnCount === 0) this.renderEmpty();
+  }
+
+  renderStatus(): void {
+    if (this.statusEl) renderStatus(this.statusEl, this.plugin);
   }
 
   /** Puts text into the question box, for "ask about selection". */
@@ -118,42 +152,142 @@ export class ChatView extends ItemView {
     this.inputEl.focus();
   }
 
-  private reset(): void {
+  // The feed
+
+  private newChat(): void {
     this.abort?.abort();
+    const notebookId = this.plugin.settings.notebook?.id;
+    if (notebookId !== undefined) void this.plugin.forgetChat(notebookId);
     this.conversation = null;
     this.turnCount = 0;
     this.renderEmpty();
   }
 
+  /** Shows the chat kept for the notebook, or the empty state. */
+  private restoreChat(): void {
+    this.abort?.abort();
+    this.conversation = null;
+    this.turnCount = 0;
+    this.renderEmpty();
+    const notebookId = this.plugin.settings.notebook?.id;
+    if (notebookId === undefined || !this.feedEl) return;
+    const saved = this.plugin.savedChat(notebookId);
+    if (saved.turns.length === 0) return;
+    this.conversation = { notebookId, id: saved.conversationId };
+    for (const turn of saved.turns) void this.renderAnswer(this.addTurn(turn.question).bodyEl, turn);
+  }
+
   private renderEmpty(): void {
     if (!this.feedEl) return;
     this.feedEl.empty();
-    this.feedEl.createDiv({ cls: "extendlm-empty", text: t("chat_empty") });
+    const empty = this.feedEl.createDiv({ cls: "extendlm-empty" });
+    setIcon(empty.createDiv({ cls: "extendlm-empty-icon" }), "message-circle");
+    empty.createDiv({ cls: "extendlm-empty-title", text: t("chat_empty_title") });
+    empty.createDiv({ cls: "extendlm-muted", text: t("chat_empty") });
   }
 
-  private renderBanner(): void {
-    const banner = this.bannerEl;
-    if (!banner) return;
-    banner.empty();
-    const signedIn = this.plugin.session.isSignedIn();
-    banner.toggleClass("is-hidden", signedIn);
-    if (signedIn) return;
-    banner.createDiv({ text: t("chat_signed_out") });
-    banner.createDiv({ text: t("chat_requires_extension"), cls: "extendlm-muted" });
-    const actions = banner.createDiv({ cls: "extendlm-banner-actions" });
-    const signIn = actions.createEl("button", { cls: "mod-cta", text: t("command_sign_in") });
-    signIn.addEventListener("click", () => void this.plugin.signIn());
-    actions.createEl("a", { text: t("chat_get_extension"), href: EXTENSION_URL });
+  private addTurn(question: string): Turn {
+    const feed = this.feedEl;
+    if (!feed) throw new Error("The sidebar is not open");
+    if (this.turnCount === 0) feed.empty();
+    this.turnCount++;
+    feed.createDiv({ cls: "extendlm-bubble extendlm-question", text: question });
+    const bodyEl = feed.createDiv({ cls: "extendlm-bubble extendlm-answer is-pending" });
+    const statusEl = bodyEl.createDiv({ cls: "extendlm-muted", text: t("chat_thinking") });
+    feed.scrollTop = feed.scrollHeight;
+    return { question, bodyEl, statusEl };
   }
 
-  private renderChip(): void {
-    const chip = this.chipEl;
-    if (!chip) return;
+  private async renderAnswer(body: HTMLElement, turn: SavedTurn): Promise<void> {
+    body.empty();
+    body.removeClass("is-pending");
+    await MarkdownRenderer.render(this.app, turn.answer, body.createDiv({ cls: "extendlm-answer-text markdown-rendered" }), "", this);
+    if (turn.citations.length > 0) {
+      const details = body.createEl("details", { cls: "extendlm-citations" });
+      details.createEl("summary", { text: tCount("chat_sources", turn.citations.length) });
+      for (const citation of turn.citations) {
+        const row = details.createDiv({ cls: "extendlm-citation" });
+        row.createEl("strong", { text: "[" + citation.number + "] " + citation.title });
+        if (citation.quote) row.createSpan({ text: " " + citation.quote });
+      }
+    }
+    const lines = [...new Map(turn.citations.filter((citation) => citation.title).map((citation) => [citation.number, "[" + citation.number + "] " + citation.title])).values()];
+    const full = lines.length ? turn.answer + "\n\n" + lines.join("\n") : turn.answer;
+    const actions = body.createDiv({ cls: "extendlm-answer-actions" });
+    const copy = actions.createEl("button", { text: t("common_copy") });
+    copy.addEventListener("click", () => {
+      void navigator.clipboard.writeText(full).then(() => new Notice(t("common_copied")));
+    });
+    const insert = actions.createEl("button", { text: t("chat_insert") });
+    insert.addEventListener("click", () => void this.insertIntoNote(full));
+  }
+
+  /** What went wrong, what to do, and a way to ask again. */
+  private renderProblem(turn: Turn, error: unknown): void {
+    const body = turn.bodyEl;
+    body.empty();
+    body.removeClass("is-pending");
+    body.addClass("is-error");
+    body.createDiv({ cls: "extendlm-problem", text: describeError(error) });
+    const help = errorHelp(error);
+    if (help) body.createDiv({ cls: "extendlm-muted", text: help });
+    if (isMcpError(error) && error.kind === "cancelled") return;
+    const retry = body.createDiv({ cls: "extendlm-answer-actions" }).createEl("button", { text: t("chat_retry") });
+    retry.addEventListener("click", () => {
+      if (this.abort || !this.inputEl) return;
+      this.inputEl.value = turn.question;
+      void this.ask();
+    });
+  }
+
+  // The footer
+
+  private activeNote(): TFile | null {
+    const file = this.app.workspace.getActiveFile();
+    return file instanceof TFile && file.extension === "md" ? file : null;
+  }
+
+  /** An @ counts as "add a file" only where a word starts, so an e-mail address can still be typed. */
+  private startsWord(): boolean {
+    const input = this.inputEl;
+    if (!input) return false;
+    const before = input.value.slice(0, input.selectionStart ?? 0);
+    return before === "" || /\s$/.test(before);
+  }
+
+  private async addContextFile(): Promise<void> {
+    const file = await pickVaultFile(this.app, t("chat_context_pick"), isSendable);
+    if (file && !this.contextFiles.some((candidate) => candidate.path === file.path)) this.contextFiles.push(file);
+    this.renderChips();
+    this.inputEl?.focus();
+  }
+
+  private renderChips(): void {
+    const chips = this.chipsEl;
+    if (!chips) return;
+    chips.empty();
     const note = this.activeNote();
     const on = this.plugin.settings.includeActiveNote;
-    chip.setText(note ? t("chat_include_note_named", { title: note.basename }) : t("chat_include_note"));
-    chip.toggleClass("is-on", on);
-    chip.setAttr("aria-pressed", String(on));
+    const include = chips.createEl("button", { cls: "extendlm-chip" });
+    setIcon(include.createSpan({ cls: "extendlm-button-icon" }), on ? "check" : "plus");
+    include.createSpan({ cls: "extendlm-chip-label", text: note ? t("chat_include_note_named", { title: note.basename }) : t("chat_include_note") });
+    include.toggleClass("is-on", on);
+    include.setAttr("aria-pressed", String(on));
+    setTooltip(include, t("chat_include_note_hint"));
+    include.addEventListener("click", () => {
+      this.plugin.settings.includeActiveNote = !this.plugin.settings.includeActiveNote;
+      void this.plugin.saveSettings();
+      this.renderChips();
+    });
+    for (const file of this.contextFiles) {
+      const chip = chips.createEl("button", { cls: "extendlm-chip is-on", text: file.basename + " ×", attr: { "aria-label": t("chat_context_remove", { title: file.basename }) } });
+      chip.addEventListener("click", () => {
+        this.contextFiles = this.contextFiles.filter((candidate) => candidate !== file);
+        this.renderChips();
+      });
+    }
+    const add = chips.createEl("button", { cls: "extendlm-chip extendlm-chip-add", text: t("chat_add_file"), attr: { "aria-label": t("chat_context_pick") } });
+    add.addEventListener("click", () => void this.addContextFile());
   }
 
   private renderControls(): void {
@@ -163,21 +297,12 @@ export class ChatView extends ItemView {
     if (this.inputEl) this.inputEl.disabled = busy;
   }
 
-  private activeNote(): TFile | null {
-    const file = this.app.workspace.getActiveFile();
-    return file instanceof TFile && file.extension === "md" ? file : null;
-  }
-
-  private addTurn(question: string): Turn {
-    const feed = this.feedEl;
-    if (!feed) throw new Error("The chat is not open");
-    if (this.turnCount === 0) feed.empty();
-    this.turnCount++;
-    feed.createDiv({ cls: "extendlm-bubble extendlm-question", text: question });
-    const bodyEl = feed.createDiv({ cls: "extendlm-bubble extendlm-answer is-pending" });
-    const statusEl = bodyEl.createDiv({ cls: "extendlm-muted", text: t("chat_thinking") });
-    feed.scrollTop = feed.scrollHeight;
-    return { question, bodyEl, statusEl };
+  /** The files a question brings along: the open note when that is switched on, and the ones picked with @. */
+  private filesForQuestion(): TFile[] {
+    const files = [...this.contextFiles.filter((file) => this.app.vault.getAbstractFileByPath(file.path) === file)];
+    const note = this.plugin.settings.includeActiveNote ? this.activeNote() : null;
+    if (note && !files.some((file) => file.path === note.path)) files.unshift(note);
+    return files;
   }
 
   private async ask(): Promise<void> {
@@ -192,53 +317,40 @@ export class ChatView extends ItemView {
     try {
       const result = await this.plugin.askNotebook(question, (notebookId) => (this.conversation?.notebookId === notebookId ? this.conversation.id : undefined), {
         signal: abort.signal,
-        includeFile: this.plugin.settings.includeActiveNote ? this.activeNote() : null,
-        onStatus: (status) => turn.statusEl?.setText(status),
+        files: this.filesForQuestion(),
+        onStatus: (status) => {
+          turn.statusEl?.setText(status);
+          this.plugin.setActivity(status);
+        },
       });
       this.conversation = { notebookId: result.notebookId, id: result.answer.conversationId };
-      await this.showAnswer(turn, result.answer, result.titles);
+      const titles = result.titles;
+      const saved: SavedTurn = {
+        question,
+        answer: normalizeMath(result.answer.text),
+        citations: [...result.answer.citations]
+          .sort((a, b) => a.number - b.number)
+          .map((citation) => {
+            const quote = citation.text?.trim() ?? "";
+            return {
+              number: citation.number,
+              title: citation.sourceIds.map((id) => titles.get(id)).find((name) => !!name) ?? "",
+              quote: quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote,
+            };
+          }),
+      };
+      await this.renderAnswer(turn.bodyEl, saved);
+      await this.plugin.rememberTurn(result.notebookId, result.answer.conversationId, saved);
     } catch (error) {
-      turn.bodyEl.empty();
-      turn.bodyEl.removeClass("is-pending");
-      turn.bodyEl.addClass("is-error");
-      turn.bodyEl.setText(describeError(error));
+      this.renderProblem(turn, error);
       // A cancelled question goes back into the box.
       if (isMcpError(error) && error.kind === "cancelled" && !input.value) input.value = question;
     } finally {
       this.abort = null;
+      this.plugin.setActivity(null);
       this.renderControls();
       if (this.feedEl) this.feedEl.scrollTop = this.feedEl.scrollHeight;
     }
-  }
-
-  private async showAnswer(turn: Turn, answer: Answer, titles: ReadonlyMap<string, string>): Promise<void> {
-    const body = turn.bodyEl;
-    body.empty();
-    body.removeClass("is-pending");
-    const markdown = normalizeMath(answer.text);
-    const lines = citationLines(answer, titles);
-    await MarkdownRenderer.render(this.app, markdown, body.createDiv({ cls: "extendlm-answer-text markdown-rendered" }), "", this);
-
-    if (answer.citations.length > 0) {
-      const details = body.createEl("details", { cls: "extendlm-citations" });
-      details.createEl("summary", { text: tCount("chat_sources", answer.citations.length) });
-      for (const citation of [...answer.citations].sort((a, b) => a.number - b.number)) {
-        const title = citation.sourceIds.map((id) => titles.get(id)).find((name) => !!name) ?? "";
-        const row = details.createDiv({ cls: "extendlm-citation" });
-        row.createEl("strong", { text: "[" + citation.number + "] " + title });
-        const quote = citation.text?.trim();
-        if (quote) row.createSpan({ text: " " + (quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote) });
-      }
-    }
-
-    const full = lines.length ? markdown + "\n\n" + lines.join("\n") : markdown;
-    const actions = body.createDiv({ cls: "extendlm-answer-actions" });
-    const copy = actions.createEl("button", { text: t("common_copy") });
-    copy.addEventListener("click", () => {
-      void navigator.clipboard.writeText(full).then(() => new Notice(t("common_copied")));
-    });
-    const insert = actions.createEl("button", { text: t("chat_insert") });
-    insert.addEventListener("click", () => void this.insertIntoNote(full));
   }
 
   /** At the cursor of the note that was last in use; without an open editor, at the end of the active note. */

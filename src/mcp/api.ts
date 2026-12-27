@@ -3,7 +3,7 @@
 
 import { McpError } from "./errors";
 import type { McpClient, ToolCallOptions } from "./client";
-import { isRecord, type HttpSend } from "./http";
+import { isAllowedServerUrl, isRecord, type HttpSend } from "./http";
 
 export interface Account {
   extensionConnection: string;
@@ -26,8 +26,18 @@ export interface NotebookTarget {
   notebookId: string;
 }
 
+/** An entry of a notebook's source list. Gemini Notebook lists its notes there too. */
+export interface NotebookSource {
+  id: string;
+  title: string;
+  kind: "source" | "note";
+  ready: boolean;
+}
+
 export interface AddedSource {
   sourceId: string;
+  /** More ids when Gemini Notebook split the file into several sources. */
+  partIds: string[];
   title: string;
 }
 
@@ -44,18 +54,55 @@ export interface Answer {
   citations: Citation[];
 }
 
+export type ArtifactLifecycle = "generating" | "ready" | "failed" | "unknown" | "scheduled" | "review";
+
+/** A Studio item of a notebook. */
+export interface Artifact {
+  id: string;
+  title: string;
+  kind: string;
+  lifecycle: ArtifactLifecycle;
+}
+
+export interface GenerateRequest {
+  /** The generating tool, such as generate_report. */
+  tool: string;
+  sourceIds: string[];
+  language: string;
+  prompt?: string;
+  options: Record<string, string>;
+}
+
+export interface ExportedFile {
+  filename: string;
+  mimeType: string;
+  bytes: ArrayBuffer;
+}
+
 /** Text sources are limited to this many characters; longer notes are uploaded as files. */
 export const TEXT_SOURCE_MAX_CHARS = 100_000;
 export const SOURCE_TITLE_MAX_CHARS = 1024;
 /** The most a Gemini Notebook note can hold through ExtendLM. */
 export const NOTE_MAX_CHARS = 100_000;
 export const NOTE_TITLE_MAX_CHARS = 250;
+export const NOTEBOOK_TITLE_MAX_CHARS = 250;
+
+/** File types Gemini Notebook takes as sources through ExtendLM, besides notes. */
+export const UPLOAD_EXTENSIONS: readonly string[] = [
+  "pdf", "epub", "txt", "docx", "csv",
+  "avif", "bmp", "gif", "ico", "jp2", "png", "webp", "tif", "tiff", "heic", "heif", "jpeg", "jpg", "jpe",
+  "3g2", "3gp", "aac", "aif", "aifc", "aiff", "amr", "au", "avi", "cda", "m4a", "mid", "mp3", "mp4", "mpeg", "ogg", "opus", "ra", "ram", "snd", "wav", "wma",
+];
+
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 50;
 /** One page of citations is enough for the answer view. */
 const ANSWER_MAX_CONTENT_BYTES = 262_144;
+const LIFECYCLES: readonly string[] = ["generating", "ready", "failed", "unknown", "scheduled", "review"];
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
 /** A task tool's result is the data itself; an {operation, data} pair, should the server send one, is unwrapped. */
 const taskData = (result: Record<string, unknown>): Record<string, unknown> =>
@@ -65,6 +112,11 @@ const noteId = (result: Record<string, unknown>): string => {
   const id = isRecord(result.item) ? text(result.item.note_id) : "";
   if (!id) throw new McpError("protocol", "The tool returned no note");
   return id;
+};
+
+const extensionOf = (filename: string): string => {
+  const dot = filename.lastIndexOf(".");
+  return dot > 0 ? filename.slice(dot + 1).toLowerCase() : "";
 };
 
 export class ExtendLMApi {
@@ -109,10 +161,29 @@ export class ExtendLMApi {
     }));
   }
 
-  /** Source titles by id, for naming an answer's citations. */
-  async sourceTitles(target: NotebookTarget): Promise<Map<string, string>> {
+  async createNotebook(account: Pick<Account, "extensionConnection" | "authUserId">, title: string): Promise<Notebook> {
+    const result = taskData(
+      await this.client.callTool("create_notebook", {
+        extension_connection: account.extensionConnection,
+        auth_user_id: account.authUserId,
+        title: title.slice(0, NOTEBOOK_TITLE_MAX_CHARS),
+        idempotency_key: this.newKey(),
+      }),
+    );
+    const id = isRecord(result.item) ? text(result.item.notebook_id) : "";
+    if (!id) throw new McpError("protocol", "The tool returned no notebook");
+    return { id, title, emoji: "", sourceCount: 0 };
+  }
+
+  /** The notebook's source list, in Gemini Notebook's order. */
+  async sources(target: NotebookTarget): Promise<NotebookSource[]> {
     const items = await this.pages("list_notebook_sources", this.targetArguments(target));
-    return new Map(items.map((item) => [text(item.id), text(item.title)]));
+    return items.map((item) => ({ id: text(item.id), title: text(item.title), kind: item.item_kind === "note" ? "note" : "source", ready: item.source_status === "ready" }));
+  }
+
+  /** Source titles by id, for naming an answer's citations and for knowing what is still there. */
+  async sourceTitles(target: NotebookTarget): Promise<Map<string, string>> {
+    return new Map((await this.sources(target)).map((source) => [source.id, source.title]));
   }
 
   async addTextSource(target: NotebookTarget, title: string, content: string, options?: ToolCallOptions): Promise<AddedSource> {
@@ -122,35 +193,38 @@ export class ExtendLMApi {
       options,
     );
     const data = taskData(result);
-    return { sourceId: text(data.source_id), title: text(data.title) || title };
+    return { sourceId: text(data.source_id), partIds: [], title: text(data.title) || title };
   }
 
-  /** Adds a file (a note too long for a text source) through a one-time upload link. */
+  /**
+   * Adds a file as a source through a one-time upload link. PDFs and EPUBs have their own tools, and Gemini
+   * Notebook may split a large one into several sources.
+   */
   async addFileSource(target: NotebookTarget, filename: string, bytes: ArrayBuffer, options?: ToolCallOptions): Promise<AddedSource> {
-    const upload = await this.client.callTool("prepare_file_source_upload", {
-      extension_connection: target.extensionConnection,
-      auth_user_id: target.authUserId,
-      filename,
-    });
+    const extension = extensionOf(filename);
+    const [prepareTool, addTool] =
+      extension === "pdf" ? ["prepare_pdf_source_upload", "add_pdf_source"] : extension === "epub" ? ["prepare_epub_source_upload", "add_epub_source"] : ["prepare_file_source_upload", "add_file_source"];
+    const upload = await this.client.callTool(prepareTool, { extension_connection: target.extensionConnection, auth_user_id: target.authUserId, filename });
     const headers = isRecord(upload.required_headers) ? upload.required_headers : {};
-    const url = text(upload.upload_url);
-    if (!url.startsWith("https://") && !url.startsWith("http://127.0.0.1")) throw new McpError("protocol", "The upload link is not valid");
+    if (!isAllowedServerUrl(upload.upload_url)) throw new McpError("protocol", "The upload link is not valid");
     if (typeof upload.max_bytes === "number" && bytes.byteLength > upload.max_bytes) throw new McpError("tool", "file_too_large", { code: "file_too_large" });
     const sent = await this.http({
-      url,
+      url: upload.upload_url,
       method: "PUT",
       contentType: text(headers["Content-Type"]) || "application/octet-stream",
       headers: { Authorization: text(headers.Authorization), "Content-Disposition": text(headers["Content-Disposition"]) },
       body: bytes,
     });
     if (sent.status !== 201 && sent.status !== 200) throw new McpError("network", "The upload failed", { status: sent.status });
-    const result = await this.client.callTool(
-      "add_file_source",
-      { ...this.targetArguments(target), resource_id: text(upload.resource_id), idempotency_key: this.newKey() },
-      options,
-    );
-    const data = taskData(result);
-    return { sourceId: text(data.source_id), title: text(data.filename) || filename };
+    const data = taskData(await this.client.callTool(addTool, { ...this.targetArguments(target), resource_id: text(upload.resource_id), idempotency_key: this.newKey() }, options));
+    const ids = text(data.source_id) ? [text(data.source_id)] : strings(data.source_ids);
+    const first = ids[0];
+    if (!first) throw new McpError("protocol", "The tool returned no source");
+    return { sourceId: first, partIds: ids.slice(1), title: text(data.filename) || filename };
+  }
+
+  async deleteSource(target: NotebookTarget, sourceId: string): Promise<void> {
+    await this.client.callTool("delete_source", { ...this.targetArguments(target), source_id: sourceId });
   }
 
   /** The ids of the notes in a notebook's notes list. */
@@ -175,20 +249,18 @@ export class ExtendLMApi {
     return noteId(result);
   }
 
-  async deleteSource(target: NotebookTarget, sourceId: string): Promise<void> {
-    await this.client.callTool("delete_source", { ...this.targetArguments(target), source_id: sourceId });
-  }
-
-  async ask(target: NotebookTarget, question: string, conversationId: string | undefined, options?: ToolCallOptions): Promise<Answer> {
+  /** Asks the notebook. With sourceIds, only those sources are used for the answer. */
+  async ask(target: NotebookTarget, question: string, conversationId: string | undefined, options?: ToolCallOptions & { sourceIds?: string[] }): Promise<Answer> {
     const args: Record<string, unknown> = { ...this.targetArguments(target), question, max_content_bytes: ANSWER_MAX_CONTENT_BYTES };
     if (conversationId !== undefined) args.conversation_id = conversationId;
+    if (options?.sourceIds) args.source_ids = options.sourceIds;
     const data = taskData(await this.client.callTool("ask_notebook", args, options));
     const citations: Citation[] = [];
     for (const citation of Array.isArray(data.citations) ? data.citations : []) {
       if (!isRecord(citation) || typeof citation.citation_number !== "number") continue;
       citations.push({
         number: citation.citation_number,
-        sourceIds: Array.isArray(citation.source_ids) ? citation.source_ids.filter((id): id is string => typeof id === "string") : [],
+        sourceIds: strings(citation.source_ids),
         text: typeof citation.source_text === "string" ? citation.source_text : undefined,
       });
     }
@@ -197,6 +269,43 @@ export class ExtendLMApi {
       conversationId: typeof data.conversation_id === "string" ? data.conversation_id : undefined,
       citations,
     };
+  }
+
+  // Studio
+
+  async artifacts(target: NotebookTarget): Promise<Artifact[]> {
+    const items = await this.pages("list_notebook_artifacts", this.targetArguments(target));
+    return items.map((item) => ({
+      id: text(item.id),
+      title: text(item.title),
+      kind: text(item.kind),
+      lifecycle: (LIFECYCLES.includes(text(item.lifecycle)) ? text(item.lifecycle) : "unknown") as ArtifactLifecycle,
+    }));
+  }
+
+  /** Starts a Studio item and returns its id; Gemini Notebook finishes it later. */
+  async generate(target: NotebookTarget, request: GenerateRequest, options?: ToolCallOptions): Promise<string> {
+    const args: Record<string, unknown> = { ...this.targetArguments(target), source_ids: request.sourceIds, language: request.language, ...request.options, idempotency_key: this.newKey() };
+    if (request.prompt?.trim()) args.prompt = request.prompt.trim();
+    const data = taskData(await this.client.callTool(request.tool, args, options));
+    const id = text(data.artifact_id);
+    if (!id) throw new McpError("protocol", "The tool returned no Studio item");
+    return id;
+  }
+
+  /** Exports a finished Studio item and downloads the file. */
+  async exportArtifact(target: NotebookTarget, artifactId: string, kind: string, format: string, options?: ToolCallOptions): Promise<ExportedFile> {
+    let file = taskData(await this.client.callTool("export_artifact", { ...this.targetArguments(target), artifact_id: artifactId, artifact_kind: kind, format, delivery: "resource" }, options));
+    // An export held on the server is fetched through a short-lived download link.
+    if (typeof file.download_url !== "string" && text(file.resource_id)) file = { ...file, ...(await this.client.callTool("get_export_download", { resource_id: text(file.resource_id) })) };
+    if (!isAllowedServerUrl(file.download_url)) throw new McpError("protocol", "The export has no download link");
+    const response = await this.http({ url: file.download_url, method: "GET", binary: true });
+    if (response.status !== 200 || !response.bytes) throw new McpError("network", "The download failed", { status: response.status });
+    return { filename: text(file.filename), mimeType: text(file.mime_type), bytes: response.bytes };
+  }
+
+  async deleteArtifact(target: NotebookTarget, artifactId: string): Promise<void> {
+    await this.client.callTool("delete_artifact", { ...this.targetArguments(target), artifact_id: artifactId });
   }
 
   private targetArguments(target: NotebookTarget): Record<string, unknown> {
