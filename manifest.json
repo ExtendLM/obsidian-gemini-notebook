@@ -1,0 +1,10 @@
+{
+  "id": "extendlm",
+  "name": "ExtendLM for Gemini Notebook",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.4",
+  "description": "Send notes to Gemini Notebook (NotebookLM) and ask your notebooks about them. Requires the ExtendLM browser extension.",
+  "author": "ExtendLM",
+  "authorUrl": "https://extendlm.com",
+  "isDesktopOnly": true
+}

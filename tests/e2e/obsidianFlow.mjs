@@ -1,0 +1,239 @@
+// The plugin's whole flow in a real Obsidian, against the fake server: sign in, choose a notebook, send notes
+// (new, unchanged, several, changed), ask, settings, sign out.
+//
+// Needs an Obsidian that was started with --remote-debugging-port=9333 on a THROWAWAY vault with community
+// plugins allowed, and "npm run build" done. The script installs the build into that vault's
+// .obsidian/plugins/extendlm, so never point it at a vault you use.
+//
+//   node tests/e2e/obsidianFlow.mjs /path/to/throwaway/vault [devtools port, default 9333]
+
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { approve, startFakeServer } from "../fakeServer.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const vault = process.argv[2];
+const port = process.argv[3] || "9333";
+if (!vault || !existsSync(join(vault, ".obsidian"))) {
+  console.error("usage: node tests/e2e/obsidianFlow.mjs <throwaway vault folder> [devtools port]");
+  process.exit(2);
+}
+const pluginDir = join(vault, ".obsidian", "plugins", "extendlm");
+const dataFile = join(pluginDir, "data.json");
+if (existsSync(dataFile)) {
+  const serverUrl = JSON.parse(readFileSync(dataFile, "utf8")).serverUrl || "";
+  if (!serverUrl.startsWith("http://127.0.0.1")) {
+    console.error("This vault has a real ExtendLM install (its data.json does not point at a local test server). Not touching it.");
+    process.exit(2);
+  }
+}
+for (const name of ["main.js", "manifest.json", "styles.css"]) {
+  if (!existsSync(join(root, name))) {
+    console.error(name + " is missing: run npm run build first.");
+    process.exit(2);
+  }
+}
+
+const server = await startFakeServer();
+mkdirSync(pluginDir, { recursive: true });
+for (const name of ["main.js", "manifest.json", "styles.css"]) copyFileSync(join(root, name), join(pluginDir, name));
+writeFileSync(dataFile, JSON.stringify({ serverUrl: server.resource }));
+const FOLDER = "ExtendLM plugin test";
+mkdirSync(join(vault, FOLDER), { recursive: true });
+writeFileSync(join(vault, FOLDER, "Alpha.md"), "---\ntags: [test]\n---\n# Alpha\n\nAlpha links to [[Beta]].\n");
+writeFileSync(join(vault, FOLDER, "Beta.md"), "# Beta\n\nBeta is the second note.\n");
+writeFileSync(join(vault, FOLDER, "Exported.md"), "---\nnotebooklm_id: abc123\n---\nWritten by ExtendLM's export.\n");
+
+// Obsidian's main window over the DevTools protocol.
+const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
+const page = targets.find((target) => target.type === "page" && String(target.url).startsWith("app://obsidian.md"));
+assert.ok(page, "Obsidian's main window was not found on DevTools port " + port);
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  socket.onopen = resolve;
+  socket.onerror = reject;
+});
+let nextId = 1;
+const waiting = new Map();
+socket.onmessage = (event) => {
+  const reply = JSON.parse(event.data);
+  waiting.get(reply.id)?.(reply);
+  waiting.delete(reply.id);
+};
+const PRELUDE = `
+  const plugin = app.plugins.plugins.extendlm;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const wait = async (fn, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(100); } };
+  const docs = () => [...new Set([document, activeDocument])];
+  const q = (sel) => docs().flatMap((d) => [...d.querySelectorAll(sel)]);
+  const notices = () => q(".notice").map((n) => n.innerText);
+  const clearNotices = () => q(".notice").forEach((n) => n.remove());
+  const FOLDER = ${JSON.stringify(FOLDER)};
+  const note = (name) => app.vault.getAbstractFileByPath(FOLDER + "/" + name + ".md");
+`;
+/** Runs the body of an async function in Obsidian and returns what it returns (JSON). */
+const inObsidian = async (body) => {
+  const expression = "(async () => {" + PRELUDE + body + "})().then((value) => JSON.stringify(value === undefined ? null : value))";
+  const reply = await new Promise((resolve) => {
+    const id = nextId++;
+    waiting.set(id, resolve);
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }));
+  });
+  const result = reply.result || {};
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || JSON.stringify(result.exceptionDetails));
+  return JSON.parse(result.result.value);
+};
+const journal = () => server.state.notebooks["0"][1].sources;
+const step = (name) => console.log("ok  " + name);
+
+let failed = false;
+try {
+  // The vault's new files have to be known to Obsidian before the plugin can open them.
+  const loaded = await inObsidian(`
+    app.setting.close();
+    await app.plugins.loadManifests();
+    if (app.plugins.plugins.extendlm) await app.plugins.disablePlugin("extendlm");
+    await app.plugins.enablePlugin("extendlm");
+    await wait(() => app.vault.getAbstractFileByPath(FOLDER + "/Exported.md") && app.metadataCache.getCache(FOLDER + "/Exported.md")?.frontmatter);
+    const loadedPlugin = app.plugins.plugins.extendlm;
+    return loadedPlugin ? { signedIn: loadedPlugin.session.isSignedIn(), commands: Object.keys(app.commands.commands).filter((id) => id.startsWith("extendlm:")).length } : null;
+  `);
+  assert.ok(loaded, "the plugin did not load");
+  assert.equal(loaded.signedIn, false);
+  assert.equal(loaded.commands, 7);
+  step("plugin loads with its commands");
+
+  const link = await inObsidian(`
+    window.__extendlmSignIn = plugin.signIn();
+    const input = await wait(() => q(".extendlm-sign-in-link").find((el) => el.value));
+    return input ? input.value : null;
+  `);
+  assert.ok(link && link.startsWith(server.origin + "/oauth/authorize"), "the sign-in dialog shows no link");
+  const browser = await approve(link);
+  assert.match(browser.page, /You are signed in/);
+  const signedIn = await inObsidian(`
+    const done = await window.__extendlmSignIn;
+    return { done, signedIn: plugin.session.isSignedIn(), tokenInData: JSON.stringify(plugin.settings).includes("refreshToken"), secret: (app.secretStorage.getSecret("extendlm-session") || "").length > 0 };
+  `);
+  assert.deepEqual(signedIn, { done: true, signedIn: true, tokenInData: false, secret: true });
+  step("sign in through the browser; tokens kept in secret storage only");
+
+  const chosen = await inObsidian(`
+    const choosing = plugin.chooseNotebook();
+    const accounts = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items : null; });
+    const accountNames = accounts.map((item) => item.innerText);
+    accounts[0].click();
+    const notebooks = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length && items[0].innerText !== accountNames[0] ? items : null; });
+    const notebookNames = notebooks.map((item) => item.innerText);
+    notebooks.find((item) => item.innerText.includes("Journal")).click();
+    return { accountNames, notebookNames, saved: await choosing };
+  `);
+  assert.deepEqual(chosen.accountNames, ["first@example.com", "Google account 2"]);
+  assert.equal(chosen.notebookNames.length, 3);
+  assert.deepEqual(chosen.saved, { id: "nb-journal", title: "Journal", emoji: "", authUserId: "0" });
+  step('choose the account and the notebook (account 0 kept as "0")');
+
+  const sendCurrent = `
+    clearNotices();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    await sleep(300);
+    app.commands.executeCommandById("extendlm:send-current-note");
+    return await wait(() => notices().find((text) => /Alpha/.test(text)), 30000);
+  `;
+  assert.match(await inObsidian(sendCurrent), /^Sent “Alpha” to “Journal”/);
+  assert.deepEqual(journal().map((source) => [source.title, source.content]), [["Alpha", "---\ntags: [test]\n---\n# Alpha\n\nAlpha links to Beta."]]);
+  step("send the current note (links sent as text)");
+
+  assert.match(await inObsidian(sendCurrent), /already in “Journal” and has not changed/);
+  assert.equal(journal().length, 1);
+  step("an unchanged note is not sent again");
+
+  const batch = await inObsidian(`
+    clearNotices();
+    const files = app.vault.getMarkdownFiles().filter((file) => file.path.startsWith(FOLDER + "/"));
+    const sending = plugin.sendFiles(files);
+    const confirm = await wait(() => q(".modal .mod-cta")[0]);
+    const question = q(".modal")[0].innerText;
+    confirm.click();
+    await sending;
+    return { count: files.length, question, summary: notices().find((text) => /added/.test(text)) };
+  `);
+  assert.equal(batch.count, 3);
+  assert.match(batch.question, /Send 2 notes to “Journal”/);
+  assert.match(batch.summary, /1 added, 0 updated, 1 unchanged/);
+  assert.match(batch.summary, /1 exported by ExtendLM skipped/);
+  assert.deepEqual(journal().map((source) => source.title), ["Alpha", "Beta"]);
+  step("send several notes: asks first, skips the exported note");
+
+  const changed = await inObsidian(`
+    await app.vault.modify(note("Alpha"), (await app.vault.read(note("Alpha"))) + "\\nA new line.\\n");
+    await sleep(300);
+  ` + sendCurrent);
+  assert.match(changed, /^Updated “Alpha” in “Journal”/);
+  assert.equal(journal().length, 2);
+  assert.ok(journal().find((source) => source.title === "Alpha").content.endsWith("A new line."));
+  step("a changed note replaces its source");
+
+  const chat = await inObsidian(`
+    clearNotices();
+    await plugin.openChat();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const ask = async (text, count) => {
+      view.querySelector(".extendlm-input").value = text;
+      view.querySelector(".extendlm-ask").click();
+      await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === count, 30000);
+    };
+    await ask("What do my notes say?", 1);
+    await ask("And then?", 2);
+    return {
+      header: view.querySelector(".extendlm-notebook-button").innerText,
+      answers: [...view.querySelectorAll(".extendlm-answer-text")].map((el) => el.innerText.trim()),
+      citations: [...view.querySelectorAll(".extendlm-citation")].map((el) => el.textContent),
+      errors: view.querySelectorAll(".extendlm-answer.is-error").length,
+    };
+  `);
+  assert.equal(chat.header, "Journal");
+  assert.equal(chat.errors, 0);
+  assert.equal(chat.answers.length, 2);
+  assert.match(chat.answers[0], /What do my notes say\? \[1\]/);
+  assert.match(chat.citations[0], /\[1\] /);
+  assert.equal(server.state.questions[0].conversation_id, null);
+  assert.ok(server.state.questions[1].conversation_id, "the follow-up did not continue the conversation");
+  step("ask in the sidebar, with citations and a follow-up");
+
+  const settings = await inObsidian(`
+    app.setting.open();
+    app.setting.openTabById("extendlm");
+    await sleep(800);
+    const names = [...app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name")].map((el) => el.innerText);
+    app.setting.close();
+    return names;
+  `);
+  assert.equal(settings.length, 7);
+  assert.equal(settings[0], "Requires the ExtendLM browser extension");
+  step("settings tab lists its rows");
+
+  const signedOut = await inObsidian(`
+    await plugin.signOut();
+    return { signedIn: plugin.session.isSignedIn(), secret: app.secretStorage.getSecret("extendlm-session") || "" };
+  `);
+  assert.deepEqual(signedOut, { signedIn: false, secret: "" });
+  assert.ok(Object.values(server.state.grants).every((grant) => grant.revoked), "sign-out did not revoke the grant");
+  step("sign out revokes access and clears the stored session");
+} catch (error) {
+  failed = true;
+  console.error("FAILED: " + (error && error.stack ? error.stack : error));
+} finally {
+  await inObsidian(`
+    clearNotices();
+    for (const leaf of app.workspace.getLeavesOfType("extendlm-chat")) leaf.detach();
+    const folder = app.vault.getAbstractFileByPath(FOLDER);
+    if (folder) await app.vault.delete(folder, true);
+  `).catch(() => undefined);
+  socket.close();
+  await server.close();
+}
+process.exit(failed ? 1 : 0);

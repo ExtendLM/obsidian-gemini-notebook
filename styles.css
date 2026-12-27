@@ -1,0 +1,155 @@
+/* ExtendLM for Gemini Notebook */
+
+.extendlm-muted {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.extendlm-sign-in-link {
+  width: 100%;
+  margin-bottom: var(--size-4-2);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.extendlm-notice-cancel {
+  margin-left: var(--size-4-2);
+}
+
+.extendlm-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: var(--size-4-2);
+}
+
+.extendlm-chat-header {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.extendlm-notebook-button {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extendlm-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  padding: var(--size-4-2) var(--size-4-3);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.extendlm-banner.is-hidden {
+  display: none;
+}
+
+.extendlm-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-3);
+  margin-top: var(--size-4-1);
+}
+
+.extendlm-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  user-select: text;
+}
+
+.extendlm-empty {
+  margin: auto;
+  padding: var(--size-4-4);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.extendlm-bubble {
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-m);
+  overflow-wrap: anywhere;
+}
+
+.extendlm-question {
+  align-self: flex-end;
+  max-width: 90%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  white-space: pre-wrap;
+}
+
+.extendlm-answer {
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.extendlm-answer.is-error {
+  color: var(--text-error);
+}
+
+.extendlm-answer-text > :first-child {
+  margin-top: 0;
+}
+
+.extendlm-answer-text > :last-child {
+  margin-bottom: 0;
+}
+
+.extendlm-citations {
+  margin-top: var(--size-4-2);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.extendlm-citation {
+  margin-top: var(--size-4-1);
+}
+
+.extendlm-answer-actions {
+  display: flex;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-2);
+}
+
+.extendlm-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+}
+
+.extendlm-chip {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-xl);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.extendlm-chip.is-on {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+
+.extendlm-input {
+  width: 100%;
+  resize: vertical;
+}
+
+.extendlm-ask {
+  align-self: flex-end;
+}

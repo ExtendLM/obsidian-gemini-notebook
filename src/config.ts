@@ -1,0 +1,23 @@
+export const MCP_SERVER_URL = "https://mcp.extendlm.com/mcp";
+
+/** How this install is named on ExtendLM's approval page and in its list of connected apps. */
+export const CLIENT_NAME = "Obsidian (ExtendLM plugin)";
+
+/** What the plugin asks for at sign-in: only what its features use. */
+export const SCOPES = [
+  "notebooks:read",
+  "sources:read",
+  "sources:write",
+  "chat:read",
+  "chat:write",
+  "exports:create",
+  "exports:download",
+  "tasks:read",
+  "tasks:write",
+].join(" ");
+
+export const EXTENSION_URL = "https://extendlm.com";
+export const SETUP_GUIDE_URL = "https://extendlm.com/support/mcp";
+
+export const CHAT_VIEW_TYPE = "extendlm-chat";
+export const SESSION_SECRET_ID = "extendlm-session";
