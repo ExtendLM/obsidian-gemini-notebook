@@ -15,6 +15,7 @@ const TOOL_MESSAGES: Record<string, MessageKey> = {
   server_busy: "error_server_busy",
   timeout: "error_timeout",
   file_too_large: "error_file_too_large",
+  note_too_long: "error_note_too_long",
 };
 
 export const describeError = (error: unknown): string => {

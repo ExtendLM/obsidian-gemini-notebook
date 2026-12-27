@@ -14,7 +14,10 @@ export interface PluginSettings {
   notebook?: SavedNotebook;
   skipExported: boolean;
   includeActiveNote: boolean;
+  /** Which vault note became which source, by notebook. */
   sent: SentMap;
+  /** Which vault note became which note in a notebook's notes list. */
+  sentNotes: SentMap;
   /** Source ids that adds returned in the last half hour (see NoteSync.addSource). */
   recent: RecentMap;
 }
@@ -23,6 +26,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   skipExported: true,
   includeActiveNote: false,
   sent: {},
+  sentNotes: {},
   recent: {},
 };
 

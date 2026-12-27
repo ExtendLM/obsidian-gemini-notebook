@@ -21,11 +21,12 @@ const fetchHttp: HttpSend = async (request) => {
   return { status: response.status, headers: seen, text: await response.text() };
 };
 
-const SCOPES = "notebooks:read sources:read sources:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
+const SCOPES = "notebooks:read sources:read sources:write notes:read notes:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
 const journal: NotebookTarget = { extensionConnection: "conn_fake_browser_0001", authUserId: "0", notebookId: "nb-journal" };
 
 let server: FakeServer;
 let sent: SentMap;
+let sentNotes: SentMap;
 let recent: RecentMap;
 let saves: number;
 let sync: NoteSync;
@@ -42,9 +43,10 @@ beforeEach(async () => {
   session.adopt(await flow.finished);
   const api = new ExtendLMApi(new McpClient(fetchHttp, server.resource, session, async () => undefined), fetchHttp, () => randomToken(18));
   sent = {};
+  sentNotes = {};
   recent = {};
   saves = 0;
-  sync = new NoteSync(api, sent, recent, async () => void saves++);
+  sync = new NoteSync(api, sent, sentNotes, recent, async () => void saves++);
 });
 
 afterEach(async () => {
@@ -60,7 +62,7 @@ describe("sending notes", () => {
     expect(report).toMatchObject({ added: 2, updated: 0, unchanged: 0, failed: [] });
     expect(progress).toEqual(["1/2 One", "2/2 Two"]);
     expect(sources().map((source) => [source.title, source.content])).toEqual([["One", "First link"], ["Two", "Second"]]);
-    expect(sent["nb-journal"]["a/One.md"]).toEqual({ sourceId: sources()[0].id, mtime: 100 });
+    expect(sent["nb-journal"]["a/One.md"]).toEqual({ id: sources()[0].id, mtime: 100 });
     expect(saves).toBe(2);
   });
 
@@ -93,7 +95,7 @@ describe("sending notes", () => {
     expect(report).toMatchObject({ added: 1, updated: 0, unchanged: 0, failed: [] });
     expect(sources().map((source) => source.content?.trim())).toEqual(["First"]);
     expect(sources()[0].id).not.toBe(goneId);
-    expect(sent["nb-journal"]["One.md"].sourceId).toBe(sources()[0].id);
+    expect(sent["nb-journal"]["One.md"].id).toBe(sources()[0].id);
   });
 
   it("keeps the source when the note was saved again without a change", async () => {
@@ -102,7 +104,7 @@ describe("sending notes", () => {
     const report = await sync.send(journal, [note("One.md", "First", 200)]);
     expect(report).toMatchObject({ added: 0, updated: 0, unchanged: 1 });
     expect(sources().map((source) => source.id)).toEqual([id]);
-    expect(sent["nb-journal"]["One.md"]).toEqual({ sourceId: id, mtime: 200 });
+    expect(sent["nb-journal"]["One.md"]).toEqual({ id: id, mtime: 200 });
   });
 
   it("gives a note that was changed back a real source", async () => {
@@ -111,7 +113,7 @@ describe("sending notes", () => {
     const report = await sync.send(journal, [note("One.md", "First", 300)]);
     expect(report).toMatchObject({ added: 0, updated: 1, unchanged: 0, failed: [] });
     expect(sources().map((source) => source.content?.trim())).toEqual(["First"]);
-    expect(sent["nb-journal"]["One.md"].sourceId).toBe(sources()[0].id);
+    expect(sent["nb-journal"]["One.md"].id).toBe(sources()[0].id);
   });
 
   it("does not delete the source on a forced resend of the same text", async () => {
@@ -148,12 +150,59 @@ describe("sending notes", () => {
   });
 
   it("follows renames and deletions", () => {
-    sent["nb-journal"] = { "Old.md": { sourceId: "s1", mtime: 1 } };
+    sent["nb-journal"] = { "Old.md": { id: "s1", mtime: 1 } };
     expect(sync.renamed("Old.md", "New.md")).toBe(true);
-    expect(sent["nb-journal"]).toEqual({ "New.md": { sourceId: "s1", mtime: 1 } });
+    expect(sent["nb-journal"]).toEqual({ "New.md": { id: "s1", mtime: 1 } });
     expect(sync.renamed("Missing.md", "X.md")).toBe(false);
     expect(sync.deleted("New.md")).toBe(true);
     expect(sent["nb-journal"]).toEqual({});
+  });
+});
+
+describe("sending notes as notes", () => {
+  const notes = (): { id: string; title: string; content: string }[] => server.state.notebooks["0"][1].notes;
+
+  it("adds a note to the notebook's notes and leaves the sources alone", async () => {
+    const report = await sync.send(journal, [note("a/One.md", "First [[Other|link]]", 100)], { kind: "note" });
+    expect(report).toMatchObject({ added: 1, updated: 0, unchanged: 0, failed: [] });
+    expect(notes().map((item) => [item.title, item.content])).toEqual([["One", "First link"]]);
+    expect(sources()).toEqual([]);
+    expect(sentNotes["nb-journal"]["a/One.md"]).toEqual({ id: notes()[0].id, mtime: 100 });
+    expect(sent["nb-journal"] ?? {}).toEqual({});
+  });
+
+  it("skips an unchanged note and updates a changed one in place", async () => {
+    await sync.send(journal, [note("One.md", "First", 100)], { kind: "note" });
+    const id = notes()[0].id;
+    expect(await sync.send(journal, [note("One.md", "First", 100)], { kind: "note" })).toMatchObject({ added: 0, updated: 0, unchanged: 1 });
+    const report = await sync.send(journal, [note("One.md", "First, edited", 200)], { kind: "note" });
+    expect(report).toMatchObject({ added: 0, updated: 1, unchanged: 0 });
+    expect(notes()).toEqual([{ id, title: "One", content: "First, edited" }]);
+  });
+
+  it("adds the note again when it was deleted in the notebook", async () => {
+    await sync.send(journal, [note("One.md", "First", 100)], { kind: "note" });
+    notes().length = 0;
+    const report = await sync.send(journal, [note("One.md", "First", 100)], { kind: "note" });
+    expect(report).toMatchObject({ added: 1, updated: 0, unchanged: 0 });
+    expect(notes().length).toBe(1);
+  });
+
+  it("keeps a note as a source and as a note apart", async () => {
+    await sync.send(journal, [note("One.md", "First", 100)]);
+    await sync.send(journal, [note("One.md", "First", 100)], { kind: "note" });
+    expect(sources().length).toBe(1);
+    expect(notes().length).toBe(1);
+    expect(sync.renamed("One.md", "Two.md")).toBe(true);
+    expect(Object.keys(sent["nb-journal"])).toEqual(["Two.md"]);
+    expect(Object.keys(sentNotes["nb-journal"])).toEqual(["Two.md"]);
+  });
+
+  it("refuses text that is too long for a note", async () => {
+    const report = await sync.send(journal, [note("Long.md", "z".repeat(100_001), 1)], { kind: "note" });
+    expect(report.added).toBe(0);
+    expect(report.failed.map((failure) => failure.title)).toEqual(["Long"]);
+    expect(notes()).toEqual([]);
   });
 });
 

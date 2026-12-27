@@ -47,6 +47,9 @@ export interface Answer {
 /** Text sources are limited to this many characters; longer notes are uploaded as files. */
 export const TEXT_SOURCE_MAX_CHARS = 100_000;
 export const SOURCE_TITLE_MAX_CHARS = 1024;
+/** The most a Gemini Notebook note can hold through ExtendLM. */
+export const NOTE_MAX_CHARS = 100_000;
+export const NOTE_TITLE_MAX_CHARS = 250;
 const PAGE_LIMIT = 200;
 const MAX_PAGES = 50;
 /** One page of citations is enough for the answer view. */
@@ -57,6 +60,12 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 /** A task tool's result is the data itself; an {operation, data} pair, should the server send one, is unwrapped. */
 const taskData = (result: Record<string, unknown>): Record<string, unknown> =>
   typeof result.operation === "string" && isRecord(result.data) ? result.data : result;
+
+const noteId = (result: Record<string, unknown>): string => {
+  const id = isRecord(result.item) ? text(result.item.note_id) : "";
+  if (!id) throw new McpError("protocol", "The tool returned no note");
+  return id;
+};
 
 export class ExtendLMApi {
   constructor(
@@ -142,6 +151,28 @@ export class ExtendLMApi {
     );
     const data = taskData(result);
     return { sourceId: text(data.source_id), title: text(data.filename) || filename };
+  }
+
+  /** The ids of the notes in a notebook's notes list. */
+  async noteIds(target: NotebookTarget): Promise<Set<string>> {
+    const items = await this.pages("list_notebook_notes", this.targetArguments(target));
+    return new Set(items.map((item) => text(item.id)));
+  }
+
+  /** Adds a note to the notebook's notes list and returns its id. */
+  async createNote(target: NotebookTarget, title: string, content: string, options?: ToolCallOptions): Promise<string> {
+    const result = await this.client.callTool(
+      "create_note",
+      { ...this.targetArguments(target), title: title.slice(0, NOTE_TITLE_MAX_CHARS), content, idempotency_key: this.newKey() },
+      options,
+    );
+    return noteId(taskData(result));
+  }
+
+  /** Replaces a note's title and text. Fails with note_not_found when the note is gone. */
+  async updateNote(target: NotebookTarget, id: string, title: string, content: string): Promise<string> {
+    const result = await this.client.callTool("update_note", { ...this.targetArguments(target), note_id: id, title: title.slice(0, NOTE_TITLE_MAX_CHARS), content });
+    return noteId(result);
   }
 
   async deleteSource(target: NotebookTarget, sourceId: string): Promise<void> {

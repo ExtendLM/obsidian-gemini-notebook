@@ -8,6 +8,8 @@ export const SCOPES = [
   "notebooks:read",
   "sources:read",
   "sources:write",
+  "notes:read",
+  "notes:write",
   "chat:read",
   "chat:write",
   "exports:create",

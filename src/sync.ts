@@ -1,18 +1,23 @@
-// Sending notes and remembering which note became which source, so a note that changed replaces its source
-// instead of adding a second one, and a note that did not change is not sent again.
+// Sending notes and remembering what each became in the notebook (a source, or a note), so a note that
+// changed replaces what was sent before instead of adding a second copy, and a note that did not change is not
+// sent again.
 
-import { TEXT_SOURCE_MAX_CHARS, type ExtendLMApi, type NotebookTarget } from "./mcp/api";
+import { NOTE_MAX_CHARS, TEXT_SOURCE_MAX_CHARS, type ExtendLMApi, type NotebookTarget } from "./mcp/api";
 import type { ToolCallOptions } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { noteToSourceText } from "./noteText";
 
+/** What a vault note is sent as: a source the notebook answers from, or a note in its notes list. */
+export type SendKind = "source" | "note";
+
 export interface SentRecord {
-  sourceId: string;
-  /** The note's modification time when it was sent. */
+  /** The source's id, or the note's in the notes map. */
+  id: string;
+  /** The vault note's modification time when it was sent. */
   mtime: number;
 }
 
-/** notebook id → note path → what was sent. */
+/** notebook id → vault note path → what was sent. */
 export type SentMap = Record<string, Record<string, SentRecord>>;
 
 /** notebook id → source id → when an add last returned it (Unix milliseconds). */
@@ -36,10 +41,12 @@ export interface SendReport {
   failed: { title: string; error: unknown }[];
   /** Set when sending stopped early for a reason that would fail every remaining note. */
   stoppedBy?: McpError;
-  sourceIds: Record<string, string>;
+  ids: Record<string, string>;
 }
 
 export interface SendOptions {
+  /** Sources unless told otherwise. */
+  kind?: SendKind;
   /** Send again even when the note did not change. */
   force?: boolean;
   signal?: AbortSignal;
@@ -61,45 +68,48 @@ const STOPPING_TOOL_CODES = new Set([
 const stopsSending = (error: unknown): error is McpError =>
   isMcpError(error) && (error.kind !== "tool" || STOPPING_TOOL_CODES.has(error.detail.code ?? ""));
 
+const hasCode = (error: unknown, code: string): boolean => isMcpError(error) && error.detail.code === code;
+
 const fileName = (title: string): string => (title.replace(/[/\\]/g, " ").slice(0, 200).trim() || "Note") + ".md";
 
 export class NoteSync {
   constructor(
     private readonly api: ExtendLMApi,
-    private readonly sent: SentMap,
+    private readonly sentSources: SentMap,
+    private readonly sentNotes: SentMap,
     private readonly recent: RecentMap,
     private readonly persist: () => Promise<void>,
     private readonly now: () => number = Date.now,
   ) {}
 
   async send(target: NotebookTarget, items: NoteItem[], options: SendOptions = {}): Promise<SendReport> {
-    const report: SendReport = { added: 0, updated: 0, unchanged: 0, failed: [], sourceIds: {} };
-    const records = (this.sent[target.notebookId] ??= {});
+    const asNote = options.kind === "note";
+    const report: SendReport = { added: 0, updated: 0, unchanged: 0, failed: [], ids: {} };
+    const records = ((asNote ? this.sentNotes : this.sentSources)[target.notebookId] ??= {});
     const call: ToolCallOptions = { signal: options.signal };
     try {
-      // Sources removed in Gemini Notebook since they were sent count as not sent.
-      const live = items.some((item) => records[item.path]) ? new Set((await this.api.sourceTitles(target)).keys()) : new Set<string>();
+      // What was removed in Gemini Notebook since it was sent counts as not sent.
+      const live = !items.some((item) => records[item.path])
+        ? new Set<string>()
+        : asNote
+          ? await this.api.noteIds(target)
+          : new Set((await this.api.sourceTitles(target)).keys());
       for (const [index, item] of items.entries()) {
         if (options.signal?.aborted) break;
         options.onProgress?.(index + 1, items.length, item.title);
         const known = records[item.path];
-        const existing = known && live.has(known.sourceId) ? known : undefined;
+        const existing = known && live.has(known.id) ? known : undefined;
         if (existing && !options.force && existing.mtime >= item.mtime) {
           report.unchanged++;
-          report.sourceIds[item.path] = existing.sourceId;
+          report.ids[item.path] = existing.id;
           continue;
         }
         try {
-          const sourceId = await this.addSource(target, item.title, noteToSourceText(item.path, await item.read()), call);
-          const sameCopy = existing?.sourceId === sourceId;
-          // The old copy goes only after the new one is in, so a failure never loses the source. When the
-          // answer is the copy that is already there (the text did not really change), nothing is deleted.
-          if (existing && !sameCopy) await this.api.deleteSource(target, existing.sourceId).catch(() => undefined);
-          records[item.path] = { sourceId, mtime: item.mtime };
-          report.sourceIds[item.path] = sourceId;
-          if (sameCopy) report.unchanged++;
-          else if (existing) report.updated++;
-          else report.added++;
+          const text = noteToSourceText(item.path, await item.read());
+          const outcome = asNote ? await this.putNote(target, existing, item.title, text, call) : await this.putSource(target, existing, item.title, text, call);
+          records[item.path] = { id: outcome.id, mtime: item.mtime };
+          report.ids[item.path] = outcome.id;
+          report[outcome.change]++;
           await this.persist();
         } catch (error) {
           if (stopsSending(error)) throw error;
@@ -111,6 +121,29 @@ export class NoteSync {
       report.stoppedBy = error;
     }
     return report;
+  }
+
+  private async putSource(target: NotebookTarget, existing: SentRecord | undefined, title: string, text: string, call: ToolCallOptions): Promise<{ id: string; change: "added" | "updated" | "unchanged" }> {
+    const id = await this.addSource(target, title, text, call);
+    // The answer can be the copy that is already there (the text did not really change): nothing to delete then.
+    if (existing?.id === id) return { id, change: "unchanged" };
+    // The old copy goes only after the new one is in, so a failure never loses the source.
+    if (existing) await this.api.deleteSource(target, existing.id).catch(() => undefined);
+    return { id, change: existing ? "updated" : "added" };
+  }
+
+  /** A note is updated in place, so it keeps its id and its place in the notebook. */
+  private async putNote(target: NotebookTarget, existing: SentRecord | undefined, title: string, text: string, call: ToolCallOptions): Promise<{ id: string; change: "added" | "updated" }> {
+    if (text.length > NOTE_MAX_CHARS) throw new McpError("tool", "note_too_long", { code: "note_too_long" });
+    if (existing) {
+      try {
+        return { id: await this.api.updateNote(target, existing.id, title, text), change: "updated" };
+      } catch (error) {
+        // Deleted in the notebook a moment ago: add it anew.
+        if (!hasCode(error, "note_not_found")) throw error;
+      }
+    }
+    return { id: await this.api.createNote(target, title, text, call), change: "added" };
   }
 
   /**
@@ -149,10 +182,10 @@ export class NoteSync {
     return recent;
   }
 
-  /** Keeps the records when a note is renamed or moved. */
+  /** Keeps the records when a vault note is renamed or moved. */
   renamed(oldPath: string, newPath: string): boolean {
     let changed = false;
-    for (const records of Object.values(this.sent)) {
+    for (const records of [...Object.values(this.sentSources), ...Object.values(this.sentNotes)]) {
       const record = records[oldPath];
       if (!record) continue;
       records[newPath] = record;
@@ -164,7 +197,7 @@ export class NoteSync {
 
   deleted(path: string): boolean {
     let changed = false;
-    for (const records of Object.values(this.sent)) {
+    for (const records of [...Object.values(this.sentSources), ...Object.values(this.sentNotes)]) {
       if (!records[path]) continue;
       delete records[path];
       changed = true;

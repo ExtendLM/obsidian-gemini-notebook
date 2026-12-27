@@ -8,7 +8,7 @@ export interface FakeServer {
     accessLifetimeSeconds: number;
     pollsBeforeDone: number;
     pageSize: number;
-    notebooks: Record<string, { id: string; title: string; emoji: string; sources: { id: string; title: string; content?: string; file?: boolean }[] }[]>;
+    notebooks: Record<string, { id: string; title: string; emoji: string; sources: { id: string; title: string; content?: string; file?: boolean }[]; notes: { id: string; title: string; content: string }[] }[]>;
     questions: { notebook_id: string; question: string; conversation_id: string | null }[];
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;

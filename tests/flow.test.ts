@@ -21,7 +21,7 @@ const fetchHttp: HttpSend = async (request) => {
   return { status: response.status, headers: seen, text: await response.text() };
 };
 
-const ALL_SCOPES = "notebooks:read sources:read sources:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
+const ALL_SCOPES = "notebooks:read sources:read sources:write notes:read notes:write chat:read chat:write exports:create exports:download tasks:read tasks:write";
 const pageText = { done: "Signed in", refused: "Not approved" };
 
 class MemoryStore implements SessionStore {

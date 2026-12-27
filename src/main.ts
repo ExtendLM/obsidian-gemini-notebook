@@ -7,7 +7,7 @@ import { getLanguage, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile 
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount } from "./i18n";
 import { describeError } from "./messages";
-import { ExtendLMApi, type Account, type Answer, type NotebookTarget } from "./mcp/api";
+import { ExtendLMApi, NOTE_MAX_CHARS, type Account, type Answer, type NotebookTarget } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -17,7 +17,7 @@ import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, notebookLabel, type PluginSettings, type SavedNotebook } from "./settings";
-import { NoteSync, type NoteItem, type SendReport } from "./sync";
+import { NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { pickAccount, pickNotebook } from "./ui/pickers";
@@ -52,7 +52,7 @@ const notesIn = (folder: TFolder): TFile[] => {
 };
 
 export default class ExtendLMPlugin extends Plugin {
-  override settings: PluginSettings = { ...DEFAULT_SETTINGS, sent: {}, recent: {} };
+  override settings: PluginSettings = { ...DEFAULT_SETTINGS, sent: {}, sentNotes: {}, recent: {} };
   session!: Session;
   api!: ExtendLMApi;
   private sync!: NoteSync;
@@ -63,12 +63,12 @@ export default class ExtendLMPlugin extends Plugin {
   override async onload(): Promise<void> {
     setLocale(getLanguage());
     const saved = (await this.loadData()) as Partial<PluginSettings> | null;
-    this.settings = { ...DEFAULT_SETTINGS, ...saved, sent: saved?.sent ?? {}, recent: saved?.recent ?? {} };
+    this.settings = { ...DEFAULT_SETTINGS, ...saved, sent: saved?.sent ?? {}, sentNotes: saved?.sentNotes ?? {}, recent: saved?.recent ?? {} };
     if (isAllowedServerUrl(this.settings.serverUrl)) this.serverUrl = this.settings.serverUrl;
 
     this.session = new Session(obsidianHttp, new SecretSessionStore(this.app), this.serverUrl);
     this.api = new ExtendLMApi(new McpClient(obsidianHttp, this.serverUrl, this.session), obsidianHttp, () => randomToken(18));
-    this.sync = new NoteSync(this.api, this.settings.sent, this.settings.recent, () => this.saveSettings());
+    this.sync = new NoteSync(this.api, this.settings.sent, this.settings.sentNotes, this.settings.recent, () => this.saveSettings());
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
     this.addRibbonIcon("message-circle", t("command_open_chat"), () => void this.openChat());
@@ -224,7 +224,8 @@ export default class ExtendLMPlugin extends Plugin {
 
   // Sending notes
 
-  async sendFiles(files: TFile[]): Promise<void> {
+  /** Sends vault notes to the chosen notebook, as sources or as notes in its notes list. */
+  async sendFiles(files: TFile[], kind: SendKind = "source"): Promise<void> {
     const notes = files.filter(isNote);
     const wanted = this.settings.skipExported ? notes.filter((file) => !isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter)) : notes;
     const skipped = notes.length - wanted.length;
@@ -239,21 +240,21 @@ export default class ExtendLMPlugin extends Plugin {
       if (wanted.length > 1) {
         const confirmed = await confirm(this.app, {
           title: t("send_confirm_title"),
-          text: t("send_confirm_text", { count: wanted.length, notebook: name }),
+          text: t(kind === "note" ? "send_confirm_text_notes" : "send_confirm_text", { count: wanted.length, notebook: name }),
           detail: t("send_confirm_actions"),
           confirmLabel: t("send_confirm_button"),
         });
         if (!confirmed) return;
       }
       const items = wanted.map((file): NoteItem => ({ path: file.path, title: file.basename, mtime: file.stat.mtime, read: () => this.app.vault.cachedRead(file) }));
-      const report = await this.sendWithProgress(notebook, items);
-      this.showSendResult(report, name, items, skipped);
+      const report = await this.sendWithProgress(notebook, items, kind);
+      this.showSendResult(report, name, items, skipped, kind);
     } catch (error) {
       this.report(error);
     }
   }
 
-  private async sendWithProgress(notebook: SavedNotebook, items: NoteItem[]): Promise<SendReport> {
+  private async sendWithProgress(notebook: SavedNotebook, items: NoteItem[], kind: SendKind): Promise<SendReport> {
     const abort = new AbortController();
     let progressText: HTMLElement | null = null;
     let progress: Notice | null = null;
@@ -266,6 +267,7 @@ export default class ExtendLMPlugin extends Plugin {
     try {
       return await this.withAccess(async () => {
         const report = await this.sync.send(await this.target(notebook), items, {
+          kind,
           signal: abort.signal,
           onProgress: (index, total, title) => progressText?.setText(t("send_progress", { index, total, title })),
         });
@@ -281,15 +283,24 @@ export default class ExtendLMPlugin extends Plugin {
     }
   }
 
-  private showSendResult(report: SendReport, notebook: string, items: NoteItem[], skipped: number): void {
+  private showSendResult(report: SendReport, notebook: string, items: NoteItem[], skipped: number, kind: SendKind): void {
+    const asNote = kind === "note";
     const first = items[0];
     if (items.length === 1 && first && skipped === 0) {
       const problem = report.stoppedBy ?? report.failed[0]?.error;
-      if (problem) this.report(problem);
-      else new Notice(t(report.added ? "send_one_added" : report.updated ? "send_one_updated" : "send_one_unchanged", { title: first.title, notebook }));
+      if (problem) {
+        this.report(problem);
+        return;
+      }
+      const key = report.added
+        ? asNote ? "note_one_added" : "send_one_added"
+        : report.updated
+          ? asNote ? "note_one_updated" : "send_one_updated"
+          : asNote ? "note_one_unchanged" : "send_one_unchanged";
+      new Notice(t(key, { title: first.title, notebook }));
       return;
     }
-    const lines = [t("send_summary", { notebook, added: report.added, updated: report.updated, unchanged: report.unchanged })];
+    const lines = [t(asNote ? "note_summary" : "send_summary", { notebook, added: report.added, updated: report.updated, unchanged: report.unchanged })];
     const failure = report.failed[0];
     if (failure) lines.push(t("send_summary_failed", { count: report.failed.length, reason: describeError(failure.error) }));
     if (skipped > 0) lines.push(t("send_summary_skipped", { count: skipped }));
@@ -297,7 +308,8 @@ export default class ExtendLMPlugin extends Plugin {
     new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
   }
 
-  async sendSelection(selection: string, file: TFile | null): Promise<void> {
+  /** Sends selected text as its own source or note. It is not remembered, so sending it again adds it again. */
+  async sendSelection(selection: string, file: TFile | null, kind: SendKind = "source"): Promise<void> {
     if (!selection.trim()) {
       new Notice(t("send_no_selection"));
       return;
@@ -307,10 +319,15 @@ export default class ExtendLMPlugin extends Plugin {
       if (!notebook) return;
       const title = t("send_selection_title", { title: file?.basename ?? t("plugin_name") });
       const text = noteToSourceText(file?.path ?? title, selection);
-      await this.withAccess(async () => this.sync.addSource(await this.target(notebook), title, text));
-      await this.saveSettings();
-      this.titlesCache = null;
-      new Notice(t("send_one_added", { title, notebook: notebookLabel(notebook, t("notebook_untitled")) }));
+      if (kind === "note") {
+        if (text.length > NOTE_MAX_CHARS) throw new McpError("tool", "note_too_long", { code: "note_too_long" });
+        await this.withAccess(async () => this.api.createNote(await this.target(notebook), title, text));
+      } else {
+        await this.withAccess(async () => this.sync.addSource(await this.target(notebook), title, text));
+        await this.saveSettings();
+        this.titlesCache = null;
+      }
+      new Notice(t(kind === "note" ? "note_one_added" : "send_one_added", { title, notebook: notebookLabel(notebook, t("notebook_untitled")) }));
     } catch (error) {
       this.report(error);
     }
@@ -348,25 +365,33 @@ export default class ExtendLMPlugin extends Plugin {
 
   private addCommands(): void {
     this.addCommand({ id: "open-chat", name: t("command_open_chat"), callback: () => void this.openChat() });
-    this.addCommand({
-      id: "send-current-note",
-      name: t("command_send_note"),
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || !isNote(file)) return false;
-        if (!checking) void this.sendFiles([file]);
-        return true;
-      },
-    });
-    this.addCommand({
-      id: "send-selection",
-      name: t("command_send_selection"),
-      editorCheckCallback: (checking, editor, context) => {
-        if (!editor.somethingSelected()) return false;
-        if (!checking) void this.sendSelection(editor.getSelection(), context.file);
-        return true;
-      },
-    });
+    const sendNote = (id: string, name: string, kind: SendKind): void => {
+      this.addCommand({
+        id,
+        name,
+        checkCallback: (checking) => {
+          const file = this.app.workspace.getActiveFile();
+          if (!file || !isNote(file)) return false;
+          if (!checking) void this.sendFiles([file], kind);
+          return true;
+        },
+      });
+    };
+    const sendSelection = (id: string, name: string, kind: SendKind): void => {
+      this.addCommand({
+        id,
+        name,
+        editorCheckCallback: (checking, editor, context) => {
+          if (!editor.somethingSelected()) return false;
+          if (!checking) void this.sendSelection(editor.getSelection(), context.file, kind);
+          return true;
+        },
+      });
+    };
+    sendNote("send-current-note", t("command_send_note"), "source");
+    sendNote("send-current-note-as-note", t("command_send_note_as_note"), "note");
+    sendSelection("send-selection", t("command_send_selection"), "source");
+    sendSelection("send-selection-as-note", t("command_send_selection_as_note"), "note");
     this.addCommand({ id: "choose-notebook", name: t("command_choose_notebook"), callback: () => void this.chooseNotebook().catch((error: unknown) => this.report(error)) });
     this.addCommand({
       id: "check-connection",
@@ -401,9 +426,11 @@ export default class ExtendLMPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
         if (isNote(file)) {
-          menu.addItem((item) => item.setTitle(t("menu_send_note")).setIcon("send").onClick(() => void this.sendFiles([file])));
+          menu.addItem((item) => item.setTitle(t("menu_send_note")).setIcon("send").onClick(() => void this.sendFiles([file], "source")));
+          menu.addItem((item) => item.setTitle(t("menu_send_note_as_note")).setIcon("sticky-note").onClick(() => void this.sendFiles([file], "note")));
         } else if (file instanceof TFolder) {
-          menu.addItem((item) => item.setTitle(t("menu_send_folder")).setIcon("send").onClick(() => void this.sendFiles(notesIn(file))));
+          menu.addItem((item) => item.setTitle(t("menu_send_folder")).setIcon("send").onClick(() => void this.sendFiles(notesIn(file), "source")));
+          menu.addItem((item) => item.setTitle(t("menu_send_folder_as_notes")).setIcon("sticky-note").onClick(() => void this.sendFiles(notesIn(file), "note")));
         }
       }),
     );
@@ -411,13 +438,15 @@ export default class ExtendLMPlugin extends Plugin {
       this.app.workspace.on("files-menu", (menu, files) => {
         const notes = files.flatMap((file) => (isNote(file) ? [file] : file instanceof TFolder ? notesIn(file) : []));
         if (notes.length < 2) return;
-        menu.addItem((item) => item.setTitle(t("menu_send_notes", { count: notes.length })).setIcon("send").onClick(() => void this.sendFiles(notes)));
+        menu.addItem((item) => item.setTitle(t("menu_send_notes", { count: notes.length })).setIcon("send").onClick(() => void this.sendFiles(notes, "source")));
+        menu.addItem((item) => item.setTitle(t("menu_send_notes_as_notes", { count: notes.length })).setIcon("sticky-note").onClick(() => void this.sendFiles(notes, "note")));
       }),
     );
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, info) => {
         if (!editor.somethingSelected()) return;
-        menu.addItem((item) => item.setTitle(t("menu_send_selection")).setIcon("send").onClick(() => void this.sendSelection(editor.getSelection(), info.file)));
+        menu.addItem((item) => item.setTitle(t("menu_send_selection")).setIcon("send").onClick(() => void this.sendSelection(editor.getSelection(), info.file, "source")));
+        menu.addItem((item) => item.setTitle(t("menu_send_selection_as_note")).setIcon("sticky-note").onClick(() => void this.sendSelection(editor.getSelection(), info.file, "note")));
         menu.addItem((item) =>
           item
             .setTitle(t("menu_ask_selection"))

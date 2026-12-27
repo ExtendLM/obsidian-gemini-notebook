@@ -19,13 +19,16 @@ const TOOL_SCOPES = {
   list_notebooks: ["notebooks:read"],
   list_notebook_sources: ["notebooks:read", "sources:read"],
   delete_source: ["notebooks:read", "sources:read", "sources:write"],
+  list_notebook_notes: ["notebooks:read", "notes:read"],
+  update_note: ["notebooks:read", "notes:read", "notes:write"],
+  create_note: ["notebooks:read", "notes:write", "tasks:read", "tasks:write"],
   add_text_source: ["notebooks:read", "sources:write", "tasks:read", "tasks:write"],
   prepare_file_source_upload: ["sources:write", "exports:create"],
   add_file_source: ["notebooks:read", "sources:write", "exports:download", "tasks:read", "tasks:write"],
   ask_notebook: ["notebooks:read", "chat:write", "tasks:read", "tasks:write"],
 };
-const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "ask_notebook"]);
-const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
+const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "ask_notebook", "create_note"]);
+const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
 
 const token = (prefix) => prefix + randomBytes(24).toString("base64url");
 const isLoopback = (url) => url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
@@ -41,11 +44,11 @@ export const startFakeServer = async (port = 0) => {
     users: [{ auth_user_id: "0", is_selected: true, email: "first@example.com" }, { auth_user_id: "1", is_selected: false }],
     notebooks: {
       "0": [
-        { id: "nb-research", title: "Research", emoji: "🔬", sources: [{ id: "src-1", title: "Existing paper" }] },
-        { id: "nb-journal", title: "Journal", emoji: "", sources: [] },
-        { id: "nb-recipes", title: "Recipes", emoji: "🍲", sources: [] },
+        { id: "nb-research", title: "Research", emoji: "🔬", sources: [{ id: "src-1", title: "Existing paper" }], notes: [] },
+        { id: "nb-journal", title: "Journal", emoji: "", sources: [], notes: [] },
+        { id: "nb-recipes", title: "Recipes", emoji: "🍲", sources: [], notes: [] },
       ],
-      "1": [{ id: "nb-work", title: "Work", emoji: "", sources: [] }],
+      "1": [{ id: "nb-work", title: "Work", emoji: "", sources: [], notes: [] }],
     },
     questions: [],
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
@@ -98,11 +101,21 @@ export const startFakeServer = async (port = 0) => {
     if (name === "list_notebook_users") {
       return toolOk({ connections: state.extensionConnected ? [{ extension_connection: CONNECTION, emails_shared: true, users: state.users }] : [] });
     }
-    if (name === "list_notebooks" || name === "list_notebook_sources") {
+    if (name === "update_note") {
+      const note = notebook(args)?.notes.find((candidate) => candidate.id === args.note_id);
+      if (!note) return toolError("note_not_found");
+      if (!args.title || args.title.length > 250 || typeof args.content !== "string" || args.content.length > 100000) return toolError("invalid_arguments");
+      note.title = args.title;
+      note.content = args.content;
+      return toolOk({ item: { notebook_id: args.notebook_id, note_id: note.id, title: note.title } });
+    }
+    if (name === "list_notebooks" || name === "list_notebook_sources" || name === "list_notebook_notes") {
       const all = name === "list_notebooks"
         ? (state.notebooks[args.auth_user_id] || []).map((item) => ({ id: item.id, title: item.title, emoji: item.emoji, source_count: item.sources.length }))
-        : (notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready" }));
-      if (name === "list_notebook_sources" && !notebook(args)) return toolError("notebook_not_found");
+        : name === "list_notebook_notes"
+          ? (notebook(args)?.notes || []).map((item) => ({ id: item.id, notebook_id: args.notebook_id, title: item.title }))
+          : (notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready" }));
+      if (name !== "list_notebooks" && !notebook(args)) return toolError("notebook_not_found");
       const start = args.cursor ? Number(args.cursor.replace("page_", "")) : 0;
       const size = Math.min(args.limit || 200, state.pageSize);
       const result = { items: all.slice(start, start + size) };
@@ -151,6 +164,11 @@ export const startFakeServer = async (port = 0) => {
         state.addedTexts[remembered] = { notebook_id: target.id, source_id: source.id, title: source.title, status: "added", source_status: "unknown" };
       }
       return { result: toolOk(state.addedTexts[remembered]) };
+    }
+    if (name === "create_note") {
+      const note = { id: "note-" + nextId++, title: args.title, content: args.content };
+      target.notes.push(note);
+      return { result: toolOk({ item: { notebook_id: target.id, note_id: note.id, title: note.title } }) };
     }
     if (name === "add_file_source") {
       const upload = state.uploads[args.resource_id];
@@ -238,6 +256,7 @@ export const startFakeServer = async (port = 0) => {
     if (params.name !== "ask_notebook") {
       if (!/^[!-~]{16,128}$/.test(args.idempotency_key || "")) return rpcStream(res, message.id, toolError("invalid_arguments"));
       if (params.name === "add_text_source" && (!args.title || args.title.length > 1024 || typeof args.content !== "string" || args.content.length > 100000)) return rpcStream(res, message.id, toolError("invalid_arguments"));
+      if (params.name === "create_note" && (!args.title || args.title.length > 250 || typeof args.content !== "string" || args.content.length > 100000)) return rpcStream(res, message.id, toolError("invalid_arguments"));
     }
     const known = args.idempotency_key && state.idempotency[args.idempotency_key];
     const task = known || { id: token("tsk_"), grant: grant.id, name: params.name, args, status: "working", polls: 0 };

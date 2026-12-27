@@ -1,5 +1,5 @@
 // The plugin's whole flow in a real Obsidian, against the fake server: sign in, choose a notebook, send notes
-// (new, unchanged, several, changed), ask, settings, sign out.
+// (new, unchanged, several, changed, as a note), ask, settings, sign out.
 //
 // Needs an Obsidian that was started with --remote-debugging-port=9333 on a THROWAWAY vault with community
 // plugins allowed, and "npm run build" done. The script installs the build into that vault's
@@ -103,7 +103,7 @@ try {
   `);
   assert.ok(loaded, "the plugin did not load");
   assert.equal(loaded.signedIn, false);
-  assert.equal(loaded.commands, 7);
+  assert.equal(loaded.commands, 9);
   step("plugin loads with its commands");
 
   const link = await inObsidian(`
@@ -176,6 +176,16 @@ try {
   assert.equal(journal().length, 2);
   assert.ok(journal().find((source) => source.title === "Alpha").content.endsWith("A new line."));
   step("a changed note replaces its source");
+
+  const asNote = await inObsidian(`
+    clearNotices();
+    app.commands.executeCommandById("extendlm:send-current-note-as-note");
+    return await wait(() => notices().find((text) => /Alpha/.test(text)), 30000);
+  `);
+  assert.match(asNote, /^Added “Alpha” to the notes of “Journal”/);
+  assert.deepEqual(server.state.notebooks["0"][1].notes.map((item) => item.title), ["Alpha"]);
+  assert.equal(journal().length, 2);
+  step("send the current note as a note (sources untouched)");
 
   const chat = await inObsidian(`
     clearNotices();
