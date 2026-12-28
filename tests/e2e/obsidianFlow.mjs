@@ -427,6 +427,17 @@ try {
     const own = [...view.querySelectorAll(".extendlm-source")].map(labelsOf).find((labels) => labels.some((label) => label.startsWith("Open “")));
     const box = web.querySelector('input[type="checkbox"]');
     const checked = box.checked;
+    // The download is a link with a file name that is clicked: caught here instead of saved.
+    const downloads = [];
+    const clickLink = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.hasAttribute("download")) downloads.push({ name: this.getAttribute("download"), href: this.href });
+      else clickLink.call(this);
+    };
+    web.querySelector('[aria-label="Download as Markdown"]').click();
+    const got = await wait(() => downloads[0], 15000);
+    HTMLAnchorElement.prototype.click = clickLink;
+    const downloaded = got ? { name: got.name, text: await (await fetch(got.href)).text() } : null;
     web.querySelector('[aria-label="View text"]').click();
     const modal = await wait(() => q(".modal.extendlm-source-modal").find((m) => m.querySelector(".extendlm-source-text")), 15000);
     const shown = { title: modal.querySelector(".modal-title").innerText, text: modal.querySelector(".extendlm-source-text").innerText.replace(/\\n+/g, " | "), link: modal.querySelector(".extendlm-source-modal-actions a")?.getAttribute("href"), switchKept: box.checked === checked };
@@ -446,15 +457,17 @@ try {
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder };
+    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder, downloaded, switchAfterDownload: box.checked === checked };
   `);
   journal().splice(journal().indexOf(webSource), 1);
-  assert.deepEqual(sourceRow.labels, ["View text", "Save to vault as a note"]);
+  assert.deepEqual(sourceRow.labels, ["View text", "Save to vault as a note", "Download as Markdown"]);
+  assert.deepEqual(sourceRow.downloaded, { name: "Web page.md", text: sourceRow.text });
+  assert.equal(sourceRow.switchAfterDownload, true);
   assert.ok(sourceRow.own && sourceRow.own.length === 1 && sourceRow.own[0].startsWith("Open “" + FOLDER + "/"), "a source from this vault does not open its file: " + JSON.stringify(sourceRow.own));
   assert.deepEqual(sourceRow.shown, { title: "Web page", text: "Web page | Text from the web.", link: "https://example.com/page", switchKept: true });
   assert.deepEqual([sourceRow.offered, sourceRow.path, sourceRow.closed, sourceRow.setting], [FOLDER, FOLDER + "/Sources/Web page.md", true, ""]);
   assert.equal(sourceRow.text, '---\ntype: "notebooklm-source"\nnotebooklm_id: "src-web"\nsource_url: "https://example.com/page"\n---\n# Web page\n\nText from the web.\n');
-  step("a source's icons show its text and save it as a note; a source from this vault opens its file");
+  step("a source's icons show its text, save it as a note and download it; a source from this vault opens its file");
 
   // Several sources at once: the chosen ones become notes, and one the folder already holds is left as it is.
   const secondSource = { id: "src-web-2", title: "Second page", content: "More from the web." };

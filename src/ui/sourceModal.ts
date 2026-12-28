@@ -56,6 +56,8 @@ export class SourceModal extends Modal {
         },
       );
     });
+    const download = actions.createEl("button", { text: t("source_download") });
+    download.addEventListener("click", () => void this.plugin.downloadSource(this.source, text).catch((error: unknown) => this.plugin.report(error)));
     if (text.url) actions.createEl("a", { text: t("source_view_url"), href: text.url, attr: { target: "_blank", rel: "noopener" } });
     const content = text.content.trim();
     if (!content) {

@@ -142,6 +142,7 @@ const zh: Record<keyof typeof en, string> = {
   sources_note_hint: "笔记本中的一条笔记。回答和 Studio 内容只使用来源，不使用笔记。",
   source_view: "查看文本",
   source_save: "作为笔记保存到仓库",
+  source_download: "下载为 Markdown",
   source_open_file: "打开“{path}”",
   source_view_loading: "正在加载文本…",
   source_view_cut: "这是一个较长来源的开头部分。将其保存到仓库即可阅读全文。",

@@ -142,6 +142,7 @@ const de: Record<keyof typeof en, string> = {
   sources_note_hint: "Eine Notiz im Notebook. Antworten und Studio-Elemente verwenden nur Quellen, keine Notizen.",
   source_view: "Text ansehen",
   source_save: "Als Notiz im Vault speichern",
+  source_download: "Als Markdown herunterladen",
   source_open_file: "„{path}“ öffnen",
   source_view_loading: "Text wird geladen …",
   source_view_cut: "Das ist der Anfang einer langen Quelle. Speichere sie im Vault, um alles zu lesen.",

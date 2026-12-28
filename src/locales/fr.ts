@@ -142,6 +142,7 @@ const fr: Record<keyof typeof en, string> = {
   sources_note_hint: "Une note du notebook. Les réponses et les éléments Studio n’utilisent que les sources, pas les notes.",
   source_view: "Voir le texte",
   source_save: "Enregistrer dans le coffre comme note",
+  source_download: "Télécharger en Markdown",
   source_open_file: "Ouvrir « {path} »",
   source_view_loading: "Chargement du texte…",
   source_view_cut: "Ceci est le début d’une longue source. Enregistrez-la dans le coffre pour la lire en entier.",

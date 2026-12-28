@@ -43,12 +43,12 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   save them as Markdown. Use the two arrows to review changes in either direction. [How sync works](#syncing-notes).
 - **Choose or create a notebook.** The box at the top of the sidebar shows the notebook in use: select it to pick
   the Google account (when you have several) and another notebook, or make a new one with the **+** next to it.
-- **See and switch sources.** The Sources tab lists what is in the notebook. Each row has two icons: the eye
-  shows the text Gemini Notebook holds for it, and the file icon saves that text into the vault as a note (it
-  asks for the folder, with **Remember this folder**). A source you sent from this vault opens its own file
-  instead. The book icon above the list (**Import sources as notes**) saves several sources at once into a
-  folder you choose. A source you switch off is left out of your questions and of the Studio items you
-  generate.
+- **See and switch sources.** The Sources tab lists what is in the notebook. Each row has three icons: the eye
+  shows the text Gemini Notebook holds for it, the disk saves that text into the vault as a note (it asks for
+  the folder, with **Remember this folder**), and the arrow downloads it as a Markdown file to your computer.
+  A source you sent from this vault opens its own file instead. The book icon above the list (**Import
+  sources as notes**) saves several sources at once into a folder you choose. A source you switch off is left
+  out of your questions and of the Studio items you generate.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
   note or copy it.
   - Click a linked citation number or its file name to open the original vault file. For Markdown, the plugin

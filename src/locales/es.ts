@@ -142,6 +142,7 @@ const es: Record<keyof typeof en, string> = {
   sources_note_hint: "Una nota del cuaderno. Las respuestas y los elementos de Studio solo usan fuentes, no notas.",
   source_view: "Ver el texto",
   source_save: "Guardar en la bóveda como nota",
+  source_download: "Descargar como Markdown",
   source_open_file: "Abrir «{path}»",
   source_view_loading: "Cargando el texto…",
   source_view_cut: "Este es el comienzo de una fuente larga. Guárdala en la bóveda para leerla entera.",

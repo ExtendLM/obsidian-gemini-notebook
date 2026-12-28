@@ -81,8 +81,8 @@ export class SourcesPanel {
   }
 
   /**
-   * What a row offers besides its switch: reading the text, and saving it into the vault as a note. What came
-   * from this vault opens its own file instead, and needs no saving.
+   * What a row offers besides its switch: reading the text, saving it into the vault as a note, and downloading
+   * it as a Markdown file. What came from this vault opens its own file instead, and needs neither.
    */
   private renderRowActions(row: HTMLElement, source: NotebookSource): void {
     const actions = row.createSpan({ cls: "extendlm-source-actions" });
@@ -102,7 +102,8 @@ export class SourcesPanel {
       return;
     }
     action("eye", t("source_view"), () => new SourceModal(this.plugin.app, this.plugin, source).open());
-    action("file-down", t("source_save"), () => void this.plugin.saveSource(source).catch((error: unknown) => this.plugin.report(error)));
+    action("save", t("source_save"), () => void this.plugin.saveSource(source).catch((error: unknown) => this.plugin.report(error)));
+    action("download", t("source_download"), () => void this.plugin.downloadSource(source).catch((error: unknown) => this.plugin.report(error)));
   }
 
   private canLoad(): boolean {

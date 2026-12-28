@@ -140,6 +140,7 @@ const en = {
   sources_note_hint: "A note in the notebook. Answers and Studio items use sources only, not notes.",
   source_view: "View text",
   source_save: "Save to vault as a note",
+  source_download: "Download as Markdown",
   source_open_file: "Open “{path}”",
   source_view_loading: "Loading the text…",
   source_view_cut: "This is the beginning of a long source. Save it to the vault to read all of it.",

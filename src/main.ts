@@ -22,7 +22,7 @@ import { folderSetting, rememberedFolder } from "./savedFolder";
 import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
-import { StudioTracker, type StudioJob, type VaultFiles } from "./studio";
+import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
 import type { StudioKindInfo } from "./studioKinds";
 import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView, type RefreshScope } from "./ui/chatView";
@@ -39,6 +39,8 @@ import { promptText } from "./ui/textPrompt";
 const ACCOUNTS_CACHE_MS = 60_000;
 const SOURCES_CACHE_MS = 120_000;
 const SUMMARY_NOTICE_MS = 10_000;
+/** How long the text of a download stays in memory for the app to save it. */
+const DOWNLOAD_URL_MS = 60_000;
 const STUDIO_POLL_MS = 30_000;
 const LANGUAGE_CODE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,34}$/;
 
@@ -766,6 +768,28 @@ export default class ExtendLMPlugin extends Plugin {
     if (notebookId === undefined) return null;
     const path = linkedPath(this.settings.sent, notebookId, id) ?? linkedPath(this.settings.sentNotes, notebookId, id);
     return path ? this.app.vault.getFileByPath(path) : null;
+  }
+
+  /**
+   * Downloads a source's text as a Markdown file, outside the vault: Obsidian asks where to put it. The file
+   * is what "Save to vault as a note" writes, properties included.
+   */
+  async downloadSource(source: Pick<NotebookSource, "id" | "title" | "kind">, known?: SourceText): Promise<void> {
+    const shown = source.title || t("notebook_untitled");
+    this.setActivity(t("studio_saving", { title: shown }));
+    try {
+      const text = known ?? (await this.sourceText(source.id));
+      const title = text.title || shown;
+      const content = itemDocument({ id: source.id, kind: source.kind, title, content: text.content, url: text.url });
+      // A link to the text with a file name: the app saves it like any download.
+      const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
+      const link = activeDocument.body.createEl("a", { href: url, attr: { download: safeFileName(title) + ".md" } });
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_MS);
+    } finally {
+      this.setActivity(null);
+    }
   }
 
   /**
