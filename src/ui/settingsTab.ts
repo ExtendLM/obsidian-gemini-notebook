@@ -8,6 +8,7 @@ import { t } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { describeError } from "../messages";
 import { notebookLabel } from "../settings";
+import { folderSetting } from "../chatTurns";
 import { FolderSuggest } from "./fileSuggest";
 
 interface Row {
@@ -155,6 +156,18 @@ export class SettingsTab extends PluginSettingTab {
           setting.addText((text) => {
             text.setValue(plugin.settings.studioFolder).onChange(async (value) => {
               plugin.settings.studioFolder = value.trim().replace(/^\/+|\/+$/g, "");
+              await plugin.saveSettings();
+            });
+            new FolderSuggest(this.app, text.inputEl);
+          }),
+      },
+      {
+        name: t("settings_chat_folder_name"),
+        desc: () => t("settings_chat_folder_desc"),
+        build: (setting) =>
+          setting.addText((text) => {
+            text.setValue(plugin.settings.chatFolder).onChange(async (value) => {
+              plugin.settings.chatFolder = folderSetting(value, true);
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);

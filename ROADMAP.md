@@ -8,6 +8,7 @@ The order below is a proposal. Each item describes work in the Obsidian plugin. 
 - [x] Review changes to linked note content in both directions. Skip conflicts by default, keep backups and leave deletions alone.
 - [x] Open linked vault files from chat citations and include links when inserting answers.
 - [x] Convert current and older NotebookLM mind maps into editable Obsidian Canvas files.
+- [x] Restore the latest conversation from NotebookLM, continue it from the sidebar, and save a conversation as Markdown.
 
 ## Next up
 
@@ -31,7 +32,7 @@ The order below is a proposal. Each item describes work in the Obsidian plugin. 
 - [ ] Create a Markdown notebook dashboard with a summary and links to local notes, sources and saved artifacts.
 - [ ] Optionally record notebook and source identifiers in YAML properties.
 - [ ] Ask a question across selected notebooks and keep each answer's citations tied to its original notebook.
-- [ ] Restore conversations from NotebookLM, continue a browser chat, and save a conversation as Markdown.
+- [ ] Choose among a notebook's earlier conversations, not only the latest one.
 - [ ] Offer notebook instructions, response length, learning guide mode and suggested questions.
 - [ ] Explore opt-in scheduled sync for selected folders, tags or linked notes. Preview the affected files and require confirmation for deletions.
 - [ ] Offer a manual interface language setting and Traditional Chinese translations.

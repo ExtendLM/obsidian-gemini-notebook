@@ -15,6 +15,8 @@ export interface FakeServer {
     failGeneration: boolean;
     questions: { notebook_id: string; question: string; conversation_id: string | null; source_ids: string[] | null }[];
     answers: Record<string, { answer: string; citations: { source: string; text: string }[] }>;
+    chats: Record<string, { conversation_id: string; turns: { question: string; answer: string; citations: Record<string, unknown>[]; citation_mappings: Record<string, unknown>[] }[] }>;
+    chatPageSize: number;
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;
     requests: { method: string; name: string }[];

@@ -8,7 +8,7 @@ import { CHAT_VIEW_TYPE } from "../config";
 import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
-import { normalizeMath } from "../mathText";
+import { sameChat, toSavedTurn } from "../chatTurns";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
 import { notebookLabel, type SavedTurn } from "../settings";
@@ -21,7 +21,6 @@ import { renderStatus } from "./statusPanel";
 import { StudioPanel } from "./studioPanel";
 
 const QUESTION_MAX_CHARS = 10_000;
-const QUOTE_MAX_CHARS = 260;
 const STATUS_CHECK_MS = 60_000;
 
 /** What a plugin change touched, so only that part of the sidebar reads the server again. */
@@ -42,6 +41,10 @@ export class ChatView extends ItemView {
   /** The conversation continues only within the notebook it started in. */
   private conversation: { notebookId: string; id: string | undefined } | null = null;
   private abort: AbortController | null = null;
+  /** The conversation on screen, for saving it as a note and for comparing it with Gemini Notebook's. */
+  private turns: SavedTurn[] = [];
+  /** A conversation is being loaded from Gemini Notebook. */
+  private loadingChat = false;
   private shownNotebookId: string | undefined;
   /** Files picked with @, sent along with every question until removed. */
   private contextFiles: TFile[] = [];
@@ -213,6 +216,13 @@ export class ChatView extends ItemView {
       setIcon(newChat.createSpan({ cls: "extendlm-button-icon" }), "message-square-plus");
       newChat.createSpan({ text: t("chat_new") });
       newChat.addEventListener("click", () => void this.newChat());
+      const icon = (name: string, label: string, work: () => void): void => {
+        const button = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+        setIcon(button, name);
+        button.addEventListener("click", work);
+      };
+      icon("history", t("command_restore_chat"), () => void this.restoreFromNotebook());
+      icon("save", t("command_save_chat"), () => void this.saveAsNote());
     }
   }
 
@@ -237,7 +247,67 @@ export class ChatView extends ItemView {
     if (notebookId !== undefined) void this.plugin.forgetChat(notebookId);
     this.conversation = null;
     this.turnCount = 0;
+    this.turns = [];
     this.renderEmpty();
+  }
+
+  /**
+   * Loads the notebook's latest conversation from Gemini Notebook, the one the browser shows. The next
+   * question continues it. What the sidebar shows is replaced, so that is asked first.
+   */
+  async restoreFromNotebook(): Promise<void> {
+    if (this.abort || this.loadingChat) return;
+    this.loadingChat = true;
+    this.plugin.setActivity(t("chat_restore_loading"));
+    try {
+      const loaded = await this.plugin.notebookChat();
+      // The notebook was switched while the conversation was read.
+      if (loaded.notebookId !== this.shownNotebookId) return;
+      if (loaded.turns.length === 0) {
+        new Notice(t("chat_restore_none"));
+        return;
+      }
+      const shown = { conversationId: this.conversation?.notebookId === loaded.notebookId ? this.conversation.id : undefined, turns: this.turns };
+      if (sameChat(shown, loaded)) {
+        new Notice(t("chat_restore_same"));
+        return;
+      }
+      if (this.turns.length > 0 && !(await confirm(this.app, { title: t("chat_restore_title"), text: t("chat_restore_text"), confirmLabel: t("chat_restore_button") }))) return;
+      if (this.abort || loaded.notebookId !== this.shownNotebookId) return;
+      this.showTurns(loaded.notebookId, loaded.conversationId, loaded.turns);
+      await this.plugin.replaceChat(loaded.notebookId, loaded.conversationId, loaded.turns);
+      this.selectTab("chat");
+      new Notice(tCount("chat_restored", loaded.turns.length));
+    } catch (error) {
+      this.plugin.report(error);
+    } finally {
+      this.loadingChat = false;
+      this.plugin.setActivity(null);
+    }
+  }
+
+  /** Writes the conversation on screen into a new note. */
+  async saveAsNote(): Promise<void> {
+    if (this.turns.length === 0) {
+      new Notice(t("chat_save_none"));
+      return;
+    }
+    try {
+      const path = await this.plugin.saveChat(this.turns);
+      if (path !== null) new Notice(t("chat_saved", { path }));
+    } catch (error) {
+      this.plugin.report(error);
+    }
+  }
+
+  /** Puts a conversation on screen in place of the one that is there. */
+  private showTurns(notebookId: string, conversationId: string | undefined, turns: readonly SavedTurn[]): void {
+    this.conversation = { notebookId, id: conversationId };
+    this.turnCount = 0;
+    this.turns = [...turns];
+    this.renderEmpty();
+    // It opens at its newest answer, as it was left.
+    void Promise.all(turns.map((turn) => this.renderAnswer(this.addTurn(turn.question).bodyEl, turn))).then(() => this.scrollToNewest());
   }
 
   /** Goes to the end of the conversation; right after the sidebar opens that has to wait until it is laid out. */
@@ -253,14 +323,12 @@ export class ChatView extends ItemView {
     this.abort?.abort();
     this.conversation = null;
     this.turnCount = 0;
+    this.turns = [];
     this.renderEmpty();
     const notebookId = this.shownNotebookId;
     if (notebookId === undefined || !this.feedEl) return;
     const saved = this.plugin.savedChat(notebookId);
-    if (saved.turns.length === 0) return;
-    this.conversation = { notebookId, id: saved.conversationId };
-    // The kept conversation opens at its newest answer, as it was left.
-    void Promise.all(saved.turns.map((turn) => this.renderAnswer(this.addTurn(turn.question).bodyEl, turn))).then(() => this.scrollToNewest());
+    if (saved.turns.length > 0) this.showTurns(notebookId, saved.conversationId, saved.turns);
   }
 
   private renderEmpty(): void {
@@ -435,24 +503,9 @@ export class ChatView extends ItemView {
         },
       });
       this.conversation = { notebookId: result.notebookId, id: result.answer.conversationId };
-      const titles = result.titles;
-      const saved: SavedTurn = {
-        question,
-        answer: normalizeMath(result.answer.text),
-        citations: [...result.answer.citations]
-          .sort((a, b) => a.number - b.number)
-          .map((citation) => {
-            // The quote of a note with properties begins with the rule Gemini Notebook draws for them: start at the words.
-            const quote = (citation.text ?? "").replace(/^\s*(?:[-_=*]{3,}\s*)+/, "").trim();
-            return {
-              number: citation.number,
-              sourceIds: citation.sourceIds.map((id) => citationId(this.plugin.settings.sent, result.notebookId, id)),
-              title: citation.sourceIds.map((id) => titles.get(id)).find((name) => !!name) ?? "",
-              quote: quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote,
-            };
-          }),
-      };
+      const saved = toSavedTurn(question, result.answer, result.titles, (id) => citationId(this.plugin.settings.sent, result.notebookId, id));
       await this.renderAnswer(turn.bodyEl, saved);
+      this.turns.push(saved);
       await this.plugin.rememberTurn(result.notebookId, result.answer.conversationId, saved);
     } catch (error) {
       if (isMcpError(error) && error.kind === "cancelled") {

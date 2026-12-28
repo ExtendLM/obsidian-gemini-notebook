@@ -54,6 +54,14 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     are added to the notebook before the question is asked. The same confirmation applies to replacements.
     Canceling keeps your question in the input box. Including the open note is off by default.
   - The chat stays in the sidebar after a restart (you can turn this off).
+  - **Restore chat from Gemini Notebook** (the clock icon on the Chat tab) loads the conversation you last had
+    in Gemini Notebook itself, with its citations. Your next question continues that conversation. If the
+    sidebar already shows a chat, the plugin asks before replacing it.
+  - **Save chat as a note** (the disk icon) writes the conversation into a new note: every question as a
+    callout, its answer under it, and the sources with links to your vault files where it knows them. It asks
+    for the folder, starting at the folder of the note you have open; switch on **Remember this folder** and
+    later chats are saved there without asking. You can change or clear that folder under **Folder for saved
+    chats** in the settings.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
   the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
@@ -121,6 +129,8 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 | Import notebook notes | Selects notebook notes to save as linked Markdown files in a vault folder. |
 | Sync linked notes | Reviews and applies edits in either direction for the selected notebook. |
 | Save mind map as Canvas | Opens a separate editable Canvas for a selected mind map. |
+| Restore chat from Gemini Notebook | Loads the notebook's latest conversation into the sidebar, to continue it. |
+| Save chat as a note | Writes the conversation in the sidebar into a new note. |
 | Send selection to notebook as a source | Sends the selected text as its own source. |
 | Send selection to notebook as a note | Sends the selected text as its own note. |
 | Choose notebook | Picks the Google account (when you have several) and the notebook, or makes a new one. |
@@ -138,7 +148,8 @@ Files and folders in the file explorer, and selected text in the editor, have th
 - **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
   choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
   extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come
-  back the same way, as do notes you import or compare during sync and mind maps you convert to Canvas.
+  back the same way, as do notes you import or compare during sync, mind maps you convert to Canvas, and the
+  conversation you restore from Gemini Notebook.
 - **When.** Your notes, files and questions are sent only when you use a command, a menu action or the sidebar.
   In the background the plugin asks the server two things, without sending any content: whether the extension
   is connected (once a minute while the sidebar is open), and whether Studio items you started are ready (every

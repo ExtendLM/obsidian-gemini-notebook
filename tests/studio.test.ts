@@ -106,6 +106,36 @@ describe("files as sources", () => {
   });
 });
 
+describe("the conversation Gemini Notebook holds", () => {
+  it("is read oldest first across pages, with its citations, and can be continued", async () => {
+    expect(await api.lastChat(research, 30)).toEqual({ conversationId: undefined, turns: [] });
+    const first = await api.ask(research, "One?", undefined);
+    await api.ask(research, "Two?", first.conversationId);
+    await api.ask(research, "Three?", first.conversationId);
+    server.state.chatPageSize = 2;
+    const chat = await api.lastChat(research, 30);
+    expect(chat.conversationId).toBe(first.conversationId);
+    expect(chat.turns.map((turn) => turn.question)).toEqual(["One?", "Two?", "Three?"]);
+    expect(chat.turns[0].text).toContain("Answer to: One?");
+    expect(chat.turns[0].citations).toEqual([{ number: 1, sourceIds: ["src-1"], text: "quoted text" }]);
+    // Only the newest turns are kept when the conversation is longer than what the sidebar holds.
+    expect((await api.lastChat(research, 2)).turns.map((turn) => turn.question)).toEqual(["Two?", "Three?"]);
+    // A question that names the conversation continues it.
+    await api.ask(research, "Four?", chat.conversationId);
+    expect(server.state.questions.at(-1)?.conversation_id).toBe(first.conversationId);
+    expect((await api.lastChat(research, 30)).turns).toHaveLength(4);
+  });
+
+  it("is the newest one when a chat was started over, and leaves out a question without an answer", async () => {
+    await api.ask(research, "Old chat?", undefined);
+    const fresh = await api.ask(research, "New chat?", undefined);
+    server.state.chats["nb-research"].turns.push({ question: "Still being answered?", answer: "", citations: [], citation_mappings: [] });
+    const chat = await api.lastChat(research, 30);
+    expect(chat.conversationId).toBe(fresh.conversationId);
+    expect(chat.turns.map((turn) => turn.question)).toEqual(["New chat?"]);
+  });
+});
+
 describe("questions limited to chosen sources", () => {
   it("passes the selection on and answers from it", async () => {
     const added = await api.addTextSource(research, "Second", "More text");

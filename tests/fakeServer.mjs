@@ -55,13 +55,14 @@ const TOOL_SCOPES = {
   prepare_file_source_upload: ["sources:write", "exports:create"],
   add_file_source: ["notebooks:read", "sources:write", "exports:download", "tasks:read", "tasks:write"],
   ask_notebook: ["notebooks:read", "chat:write", "tasks:read", "tasks:write"],
+  get_last_notebook_chat: ["notebooks:read", "chat:read"],
 };
 const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "add_pdf_source", "add_epub_source", "ask_notebook", "create_note", "create_notebook", "export_artifact", ...Object.keys(GENERATORS)]);
 // Task tools that take no idempotency key.
 const KEYLESS_TASKS = new Set(["ask_notebook", "export_artifact"]);
 const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "create_notebook", "prepare_pdf_source_upload", "prepare_epub_source_upload", "add_pdf_source", "add_epub_source", "list_notebook_artifacts", "export_artifact", "delete_artifact", ...Object.keys(GENERATORS), "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
 
-for (const name of ["get_notebook_note", "list_notebook_mind_maps"]) NEEDS_BROWSER.add(name);
+for (const name of ["get_notebook_note", "list_notebook_mind_maps", "get_last_notebook_chat"]) NEEDS_BROWSER.add(name);
 const token = (prefix) => prefix + randomBytes(24).toString("base64url");
 const isLoopback = (url) => url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
 
@@ -89,6 +90,10 @@ export const startFakeServer = async (port = 0) => {
     failGeneration: false,
     exports: {},
     questions: [],
+    // notebook id → the latest conversation Gemini Notebook holds for it: { conversation_id, turns }. A test
+    // can put one here as if it had been held in the browser.
+    chats: {},
+    chatPageSize: 2,
     // Prepared answers by question, for demos: { answer, citations: [{ source: "<source title>", text }] }.
     answers: {},
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
@@ -210,6 +215,18 @@ export const startFakeServer = async (port = 0) => {
       if (start + size < all.length) result.next_cursor = "page_" + (start + size);
       return toolOk(result);
     }
+    if (name === "get_last_notebook_chat") {
+      const target = notebook(args);
+      if (!target) return toolError("notebook_not_found");
+      const chat = state.chats[target.id];
+      if (!chat) return toolOk({ turns: [] });
+      // Oldest first, like the real server.
+      const start = args.cursor ? Number(args.cursor.replace("turn_", "")) : 0;
+      const size = Math.min(args.limit || 50, state.chatPageSize);
+      const result = { conversation_id: chat.conversation_id, turns: chat.turns.slice(start, start + size) };
+      if (start + size < chat.turns.length) result.next_cursor = "turn_" + (start + size);
+      return toolOk(result);
+    }
     if (name === "delete_source") {
       const target = notebook(args);
       const index = target ? target.sources.findIndex((source) => source.id === args.source_id) : -1;
@@ -306,16 +323,23 @@ export const startFakeServer = async (port = 0) => {
     const first = target.sources.find((source) => !args.source_ids || args.source_ids.includes(source.id));
     const answer = "Answer to: " + args.question + (first ? " [1]" : "") + ". It rests on the notebook.";
     state.questions.push({ notebook_id: target.id, question: args.question, conversation_id: args.conversation_id || null, source_ids: args.source_ids || null });
+    // Every answer joins the conversation it names; a question without one starts the notebook's new latest chat.
+    const remember = (data) => {
+      const chat = state.chats[target.id];
+      if (!chat || chat.conversation_id !== data.conversation_id) state.chats[target.id] = { conversation_id: data.conversation_id, turns: [] };
+      state.chats[target.id].turns.push({ question: data.question, answer: data.answer, citations: data.citations, citation_mappings: data.citation_mappings });
+      return data;
+    };
     const prepared = state.answers[args.question];
     if (prepared) {
       const citations = prepared.citations.map((citation, index) => ({ index, citation_number: index + 1, source_ids: target.sources.filter((source) => source.title === citation.source).map((source) => source.id), source_start: 0, source_end: citation.text.length, source_text: citation.text, answer_ranges: [] }));
       return {
-        result: toolOk({ notebook_id: target.id, question: args.question, answer: prepared.answer, conversation_id: args.conversation_id || "conv-" + nextId++, stream_id: null, is_follow_up: !!args.conversation_id, source_ids: citations.flatMap((citation) => citation.source_ids), citations, citation_mappings: [] }),
+        result: toolOk(remember({ notebook_id: target.id, question: args.question, answer: prepared.answer, conversation_id: args.conversation_id || "conv-" + nextId++, stream_id: null, is_follow_up: !!args.conversation_id, source_ids: citations.flatMap((citation) => citation.source_ids), citations, citation_mappings: [] })),
       };
     }
     return {
       // The real server's shape: the data itself as structuredContent.
-      result: toolOk({
+      result: toolOk(remember({
         notebook_id: target.id,
         question: args.question,
         answer,
@@ -325,7 +349,7 @@ export const startFakeServer = async (port = 0) => {
         source_ids: first ? [first.id] : [],
         citations: first ? [{ index: 0, citation_number: 1, source_ids: [first.id], source_start: 0, source_end: 10, source_text: "quoted text", answer_ranges: [] }] : [],
         citation_mappings: first ? [{ answer_start: 0, answer_end: answer.indexOf("."), citation_indexes: [0], citation_numbers: [1] }] : [],
-      }),
+      })),
     };
   };
 

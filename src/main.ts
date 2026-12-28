@@ -16,16 +16,18 @@ import { randomToken } from "./mcp/pkce";
 import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
+import { chatMarkdown, folderSetting, rememberedFolder, toSavedTurn } from "./chatTurns";
 import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles } from "./studio";
 import type { StudioKindInfo } from "./studioKinds";
-import { NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
+import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
+import { chooseChatFolder } from "./ui/saveChatModal";
 import { NEW_NOTEBOOK, pickAccount, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
@@ -671,6 +673,67 @@ export default class ExtendLMPlugin extends Plugin {
     await this.saveSettings();
   }
 
+  /**
+   * The notebook's latest conversation in Gemini Notebook, the one the browser shows, as turns the sidebar
+   * can show. A question that names its id continues it.
+   */
+  async notebookChat(): Promise<{ notebookId: string; conversationId: string | undefined; turns: SavedTurn[] }> {
+    const notebook = await this.currentNotebook();
+    return this.withAccess(async () => {
+      const chat = await this.api.lastChat(await this.target(notebook), MAX_SAVED_TURNS);
+      // Source names are only needed when something is cited; that costs reading the source list.
+      const cited = chat.turns.some((turn) => turn.citations.length > 0);
+      const titles = cited ? new Map((await this.sources()).map((source) => [source.id, source.title])) : new Map<string, string>();
+      const turns = chat.turns.map((turn) => toSavedTurn(turn.question, turn, titles, (id) => citationId(this.settings.sent, notebook.id, id)));
+      return { notebookId: notebook.id, conversationId: chat.conversationId, turns };
+    });
+  }
+
+  /** Keeps a conversation loaded from Gemini Notebook in place of the one kept for the notebook. */
+  async replaceChat(notebookId: string, conversationId: string | undefined, turns: readonly SavedTurn[]): Promise<void> {
+    if (!this.settings.keepChat) return;
+    this.settings.chats[notebookId] = { conversationId, turns: turns.slice(-MAX_SAVED_TURNS) };
+    await this.saveSettings();
+  }
+
+  /**
+   * Writes a conversation into a new note, opens it in a new tab and returns its path. The folder is the one
+   * remembered for saved chats, else the user is asked; null when they back out.
+   */
+  async saveChat(turns: readonly SavedTurn[]): Promise<string | null> {
+    const notebook = await this.currentNotebook();
+    let folder = rememberedFolder(this.settings.chatFolder);
+    if (folder === null) {
+      const choice = await chooseChatFolder(this.app, this.openFolder());
+      if (!choice) return null;
+      folder = choice.folder;
+      if (choice.remember) {
+        this.settings.chatFolder = folderSetting(folder, false);
+        await this.saveSettings();
+      }
+    }
+    const now = new Date();
+    const two = (value: number): string => String(value).padStart(2, "0");
+    const date = now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate());
+    const title = notebook.title || t("notebook_untitled");
+    const { sent, sentNotes } = this.settings;
+    // A citation whose source came from this vault links back to its file.
+    const linkFor = (citation: SavedTurn["citations"][number]): string | null => {
+      const links = new Set<string>();
+      for (const id of citation.sourceIds ?? []) {
+        const path = linkedPath(sent, notebook.id, id) ?? linkedPath(sentNotes, notebook.id, id);
+        const file = path ? this.app.vault.getFileByPath(path) : null;
+        if (file) links.add(this.app.fileManager.generateMarkdownLink(file, folder ? folder + "/chat.md" : "chat.md").replace(/^!/, ""));
+      }
+      return links.size > 0 ? [...links].join(", ") : null;
+    };
+    const content = chatMarkdown(t("chat_note_intro", { notebook: title, date }), turns, linkFor);
+    const created = await noteFiles(this.app.vault).create(folder, t("chat_note_name", { notebook: title, date }), content);
+    const file = this.app.vault.getFileByPath(created.path);
+    if (file) await this.app.workspace.getLeaf("tab").openFile(file);
+    return created.path;
+  }
+
   // Studio
 
   /** The language Studio items are made in: the setting, or Obsidian's own language. */
@@ -684,6 +747,13 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   /** Where Studio files go unless told otherwise: the setting, or the folder of the open note. */
+  /** The folder of the note that is open, where the save dialog starts; without one, the folder for Studio files. */
+  private openFolder(): string {
+    const parent = this.app.workspace.getActiveFile()?.parent;
+    if (!parent) return this.studioFolder();
+    return parent.isRoot() ? "" : parent.path;
+  }
+
   studioFolder(): string {
     const chosen = this.settings.studioFolder.trim();
     if (chosen) return normalizePath(chosen);
@@ -805,12 +875,20 @@ export default class ExtendLMPlugin extends Plugin {
     if (prefill && leaf.view instanceof ChatView) leaf.view.prefill(prefill);
   }
 
+  /** Opens the sidebar and runs one of its chat actions; for the commands that have a button there too. */
+  private async inChat(work: (view: ChatView) => Promise<void>): Promise<void> {
+    const leaf = await this.app.workspace.ensureSideLeaf(CHAT_VIEW_TYPE, "right", { active: true, reveal: true });
+    if (leaf.view instanceof ChatView) await work(leaf.view);
+  }
+
   // Commands and menus
 
   private addCommands(): void {
     this.addCommand({ id: "open-chat", name: t("command_open_chat"), callback: () => void this.openChat() });
     this.addCommand({ id: "import-notes", name: t("notes_import"), callback: () => void this.manageNotes("import") });
     this.addCommand({ id: "sync-notes", name: t("notes_sync"), callback: () => void this.manageNotes("sync") });
+    this.addCommand({ id: "restore-chat", name: t("command_restore_chat"), callback: () => void this.inChat((view) => view.restoreFromNotebook()) });
+    this.addCommand({ id: "save-chat", name: t("command_save_chat"), callback: () => void this.inChat((view) => view.saveAsNote()) });
     const sendNote = (id: string, name: string, kind: SendKind): void => {
       this.addCommand({
         id,

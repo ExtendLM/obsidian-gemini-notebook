@@ -111,7 +111,7 @@ try {
   `);
   assert.ok(loaded, "the plugin did not load");
   assert.equal(loaded.signedIn, false);
-  assert.equal(loaded.commands, 14);
+  assert.equal(loaded.commands, 16);
   step("plugin loads with its commands");
 
   const link = await inObsidian(`
@@ -345,6 +345,106 @@ try {
   assert.deepEqual(cleared, { kept: 3, remaining: 0, saved: 0 });
   step("New chat retains the conversation on cancel and clears it on confirmation");
 
+  // A conversation that was held in the browser: restored, continued, replaced only when asked, and saved.
+  const citedNote = journal()[0].title;
+  server.state.chats["nb-journal"] = {
+    conversation_id: "conv-browser",
+    turns: [
+      { question: "Asked in the browser?", answer: "Yes, in the browser [1].", citations: [{ index: 0, citation_number: 1, source_ids: [journal()[0].id], source_start: 0, source_end: 6, source_text: "quoted", answer_ranges: [] }], citation_mappings: [] },
+      { question: "And a second one?", answer: "Also yes.", citations: [], citation_mappings: [] },
+    ],
+  };
+  const restored = await inObsidian(`
+    clearNotices();
+    // The files attached two steps ago would ask for a replacement again.
+    app.workspace.getLeavesOfType("extendlm-chat")[0].view.contextFiles = [];
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const act = (label) => view.querySelector('.extendlm-tabs-actions [aria-label="' + label + '"]');
+    act("Restore chat from Gemini Notebook").click();
+    await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === 2 && view.querySelectorAll(".extendlm-answer-actions").length === 2, 30000);
+    const questions = [...view.querySelectorAll(".extendlm-question")].map((el) => el.innerText);
+    const linked = view.querySelectorAll(".extendlm-answer-text button.extendlm-cite-link").length;
+    const notice = notices().find((text) => /Loaded/.test(text));
+    await askInChat(view, "Continued in Obsidian?", 3);
+    // Restoring what is already shown changes nothing.
+    clearNotices();
+    act("Restore chat from Gemini Notebook").click();
+    const same = await wait(() => notices().find((text) => /already shows/.test(text)), 15000);
+    return { questions, linked, notice, same, kept: plugin.savedChat("nb-journal").turns.length, modals: q(".modal").length };
+  `);
+  assert.deepEqual(restored.questions, ["Asked in the browser?", "And a second one?"]);
+  assert.equal(restored.linked, 1);
+  assert.match(restored.notice, /Loaded 2 questions from Gemini Notebook/);
+  assert.equal(server.state.questions.at(-1).conversation_id, "conv-browser");
+  assert.match(restored.same, /already shows this chat/);
+  assert.deepEqual([restored.kept, restored.modals], [3, 0]);
+  step("restore the browser's chat and continue it");
+
+  server.state.chats["nb-journal"].turns.push({ question: "Asked later in the browser?", answer: "Later, yes.", citations: [], citation_mappings: [] });
+  const replaced = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const restore = async (choice) => {
+      view.querySelector('.extendlm-tabs-actions [aria-label="Restore chat from Gemini Notebook"]').click();
+      const modal = await wait(() => q(".modal").find((m) => m.innerText.includes("Replace the chat in the sidebar?")), 15000);
+      [...modal.querySelectorAll("button")].find((button) => button.innerText === choice).click();
+    };
+    await restore("Cancel");
+    await sleep(500);
+    const afterCancel = view.querySelectorAll(".extendlm-question").length;
+    await restore("Replace");
+    await wait(() => view.querySelectorAll(".extendlm-question").length === 4, 15000);
+    const afterReplace = [...view.querySelectorAll(".extendlm-question")].map((el) => el.innerText).pop();
+    // The conversation is written into a note of its own, in a folder that is asked for.
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    clearNotices();
+    const saveButton = () => view.querySelector('.extendlm-tabs-actions [aria-label="Save chat as a note"]');
+    const saveDialog = () => wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const savedNote = (not) => wait(() => { const file = app.workspace.getActiveFile(); return file && /^Chat with Journal/.test(file.basename) && file.path !== not && file; }, 15000);
+    // It starts at the folder of the open note, whatever the folder for Studio files is. Backing out saves nothing.
+    const studioFolder = plugin.settings.studioFolder;
+    plugin.settings.studioFolder = "Elsewhere";
+    saveButton().click();
+    let dialog = await saveDialog();
+    const offered = dialog.querySelector('input[type="text"]').value;
+    press(dialog, "Cancel");
+    plugin.settings.studioFolder = studioFolder;
+    await sleep(500);
+    const backedOut = { saved: notices().filter((text) => /Saved the chat/.test(text)).length, setting: plugin.settings.chatFolder, active: app.workspace.getActiveFile().basename };
+    // A folder of one's own, remembered for later.
+    saveButton().click();
+    dialog = await saveDialog();
+    const input = dialog.querySelector('input[type="text"]');
+    input.value = FOLDER + "/Chats/";
+    input.dispatchEvent(new Event("input"));
+    dialog.querySelector(".checkbox-container").click();
+    press(dialog, "Save");
+    const saved = await wait(() => notices().find((text) => /Saved the chat to/.test(text)), 15000);
+    const file = await savedNote(null);
+    const text = file ? await app.vault.read(file) : "";
+    app.workspace.getLeaf(false).detach();
+    // The next chat goes there without a question.
+    clearNotices();
+    saveButton().click();
+    const second = await savedNote(file ? file.path : null);
+    const asked = q(".modal").length;
+    app.workspace.getLeaf(false).detach();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked };
+  `);
+  assert.deepEqual([replaced.offered, replaced.backedOut], [FOLDER, { saved: 0, setting: "", active: "Alpha" }]);
+  assert.deepEqual([replaced.setting, replaced.asked], [FOLDER + "/Chats", 0]);
+  assert.match(replaced.second, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2} .+\.md$/);
+  assert.notEqual(replaced.second, replaced.path);
+  assert.equal(replaced.afterCancel, 3);
+  assert.equal(replaced.afterReplace, "Asked later in the browser?");
+  assert.match(replaced.path, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2}\.md$/);
+  assert.match(replaced.text, /^Chat with “Journal” in Gemini Notebook, saved on \d{4}-\d{2}-\d{2}\./);
+  assert.ok(replaced.text.includes("> [!question]\n> Asked in the browser?\n\nYes, in the browser [1].\n\n[1] [[" + citedNote + "]]: quoted"), "the saved chat has no question, answer or link: " + replaced.text.slice(0, 300));
+  assert.ok(replaced.text.includes("> [!question]\n> Asked later in the browser?\n\nLater, yes."));
+  step("replace the sidebar's chat only when asked; save a chat as a note in a chosen folder, remembered for the next");
+
   const remote = { id: "remote-new", title: "Beta", content: "Only in the notebook." };
   server.state.notebooks["0"][1].notes.push(remote);
   server.state.notePageSize = 8;
@@ -395,7 +495,8 @@ try {
     app.setting.close();
     return names;
   `);
-  assert.equal(settings.length, 10);
+  assert.equal(settings.length, 11);
+  assert.ok(settings.includes("Folder for saved chats"));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
   step("settings tab lists its rows");
 

@@ -33,6 +33,8 @@ export interface PluginSettings {
   outputLanguage: string;
   /** Vault folder for Studio files; empty means the folder of the open note. */
   studioFolder: string;
+  /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
+  chatFolder: string;
   /** Which vault note became which source, by notebook. */
   sent: SentMap;
   /** Which vault note became which note in a notebook's notes list. */
@@ -53,6 +55,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   keepChat: true,
   outputLanguage: "",
   studioFolder: "",
+  chatFolder: "",
   sent: {},
   sentNotes: {},
   recent: {},

@@ -63,6 +63,19 @@ export interface Citation {
   text?: string;
 }
 
+/** One question and its answer in a conversation that Gemini Notebook holds. */
+export interface ChatTurn {
+  question: string;
+  text: string;
+  citations: Citation[];
+}
+
+export interface NotebookChat {
+  conversationId?: string;
+  /** Oldest first. */
+  turns: ChatTurn[];
+}
+
 export interface Answer {
   /** Markdown, with the [1] citation marks already in it. */
   text: string;
@@ -111,12 +124,27 @@ export const UPLOAD_EXTENSIONS: readonly string[] = [
 ];
 
 const PAGE_LIMIT = 200;
+// A conversation is read a page at a time, up to this many pages. The server also ends a page by its size.
+const CHAT_MAX_PAGES = 20;
 const MAX_PAGES = 50;
 /** One page of citations is enough for the answer view. */
 const ANSWER_MAX_CONTENT_BYTES = 262_144;
 const LIFECYCLES: readonly string[] = ["generating", "ready", "failed", "unknown", "scheduled", "review"];
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+const readCitations = (value: unknown): Citation[] => {
+  const citations: Citation[] = [];
+  for (const citation of Array.isArray(value) ? value : []) {
+    if (!isRecord(citation) || typeof citation.citation_number !== "number") continue;
+    citations.push({
+      number: citation.citation_number,
+      sourceIds: strings(citation.source_ids),
+      text: typeof citation.source_text === "string" ? citation.source_text : undefined,
+    });
+  }
+  return citations;
+};
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
@@ -294,20 +322,37 @@ export class ExtendLMApi {
     if (conversationId !== undefined) args.conversation_id = conversationId;
     if (options?.sourceIds) args.source_ids = options.sourceIds;
     const data = taskData(await this.client.callTool("ask_notebook", args, options));
-    const citations: Citation[] = [];
-    for (const citation of Array.isArray(data.citations) ? data.citations : []) {
-      if (!isRecord(citation) || typeof citation.citation_number !== "number") continue;
-      citations.push({
-        number: citation.citation_number,
-        sourceIds: strings(citation.source_ids),
-        text: typeof citation.source_text === "string" ? citation.source_text : undefined,
-      });
-    }
     return {
       text: text(data.answer),
       conversationId: typeof data.conversation_id === "string" ? data.conversation_id : undefined,
-      citations,
+      citations: readCitations(data.citations),
     };
+  }
+
+  /**
+   * The notebook's latest conversation in Gemini Notebook, with at most its last `keep` turns. This is the
+   * conversation the browser shows, so a question that names its id continues it.
+   */
+  async lastChat(target: NotebookTarget, keep: number): Promise<NotebookChat> {
+    const turns: ChatTurn[] = [];
+    let conversationId: string | undefined;
+    let cursor: string | undefined;
+    // Pages come oldest first, so the newest turns are on the last one.
+    for (let page = 0; page < CHAT_MAX_PAGES; page++) {
+      const args = { ...this.targetArguments(target), limit: PAGE_LIMIT };
+      const result = await this.client.callTool("get_last_notebook_chat", cursor === undefined ? args : { ...args, cursor });
+      if (typeof result.conversation_id === "string") conversationId = result.conversation_id;
+      for (const turn of Array.isArray(result.turns) ? result.turns : []) {
+        // A question that is still being answered in the browser has no answer yet.
+        if (!isRecord(turn) || !text(turn.question) || !text(turn.answer)) continue;
+        turns.push({ question: text(turn.question), text: text(turn.answer), citations: readCitations(turn.citations) });
+      }
+      // Only the newest turns are wanted, however long the conversation is.
+      if (turns.length > keep) turns.splice(0, turns.length - keep);
+      if (typeof result.next_cursor !== "string" || !result.next_cursor) break;
+      cursor = result.next_cursor;
+    }
+    return { conversationId, turns };
   }
 
   // Studio

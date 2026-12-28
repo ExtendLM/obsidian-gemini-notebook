@@ -6,6 +6,7 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
+import { chatMarkdown, folderSetting, rememberedFolder, sameChat, toSavedTurn } from "../src/chatTurns";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
 import { isAllowedServerUrl } from "../src/mcp/http";
 import { codeChallenge, randomToken } from "../src/mcp/pkce";
@@ -24,6 +25,61 @@ describe("sources a question may name", () => {
     expect(usableSourceIds(list, (id) => id !== "s2")).toEqual(["s1"]);
     expect(usableSourceIds(list, () => true)).toEqual(["s1", "s2"]);
     expect(usableSourceIds([list[4]], () => true)).toEqual([]);
+  });
+});
+
+describe("chat turns", () => {
+  const titles = new Map([["s1", "Meeting notes"], ["s2", "Launch plan"]]);
+
+  it("keeps an answer with its citations in order, named and with a short quote", () => {
+    const turn = toSavedTurn(
+      "When?",
+      { text: "In March [1] [2].", citations: [{ number: 2, sourceIds: ["s2"], text: "Budget review." }, { number: 1, sourceIds: ["part-of-s1"], text: "--------\n\ntags: [x]\nLaunch moves to March." }] },
+      titles,
+      (id) => (id === "part-of-s1" ? "s1" : id),
+    );
+    expect(turn.question).toBe("When?");
+    expect(turn.citations.map((citation) => citation.number)).toEqual([1, 2]);
+    // The first citation's source is known to the vault under another id and has no title of its own.
+    expect(turn.citations[0]).toEqual({ number: 1, sourceIds: ["s1"], title: "", quote: "tags: [x]\nLaunch moves to March." });
+    expect(turn.citations[1].title).toBe("Launch plan");
+    expect(toSavedTurn("Q", { text: "A", citations: [{ number: 1, sourceIds: ["s1"], text: "x".repeat(400) }] }, titles, (id) => id).citations[0].quote).toHaveLength(261);
+  });
+
+  it("writes a conversation as a note with a callout per question", () => {
+    const turns = [
+      { question: "When is the launch?\nAnd why?", answer: "In **March** [1].", citations: [{ number: 1, title: "Meeting notes", quote: "Launch moves\nto March.", sourceIds: ["s1"] }, { number: 1, title: "Meeting notes", quote: "Launch moves\nto March.", sourceIds: ["s1"] }] },
+      { question: "Who decides?", answer: "The sources do not say.", citations: [] },
+    ];
+    const text = chatMarkdown("Chat with “Launch”, saved on 2026-12-28.", turns, (citation) => (citation.sourceIds?.includes("s1") ? "[[Meeting notes]]" : null));
+    expect(text).toBe(
+      "Chat with “Launch”, saved on 2026-12-28.\n\n> [!question]\n> When is the launch?\n> And why?\n\nIn **March** [1].\n\n[1] [[Meeting notes]]: Launch moves to March.\n\n> [!question]\n> Who decides?\n\nThe sources do not say.\n",
+    );
+    // Without a vault file the source's title stands in.
+    expect(chatMarkdown("Intro", [turns[0]], () => null)).toContain("[1] Meeting notes: Launch moves to March.");
+  });
+
+  it("remembers the folder for saved chats, with the vault's top folder apart from 'ask every time'", () => {
+    expect(rememberedFolder("")).toBeNull();
+    expect(rememberedFolder("  ")).toBeNull();
+    expect(rememberedFolder("/")).toBe("");
+    expect(rememberedFolder("Notes/Chats/")).toBe("Notes/Chats");
+    // Chosen in the dialog, where an empty folder is the top folder.
+    expect(folderSetting("", false)).toBe("/");
+    expect(folderSetting("Notes/Chats", false)).toBe("Notes/Chats");
+    // Typed in the settings, where an empty field asks every time.
+    expect(folderSetting("", true)).toBe("");
+    expect(folderSetting(" / ", true)).toBe("/");
+    expect(folderSetting("/Notes/", true)).toBe("Notes");
+    expect(rememberedFolder(folderSetting("", false))).toBe("");
+  });
+
+  it("knows the conversation that is already on screen", () => {
+    const turn = { question: "Q", answer: "A", citations: [] };
+    expect(sameChat({ conversationId: "c1", turns: [turn] }, { conversationId: "c1", turns: [{ ...turn, answer: "A again" }] })).toBe(true);
+    expect(sameChat({ conversationId: "c1", turns: [turn] }, { conversationId: "c1", turns: [turn, turn] })).toBe(false);
+    expect(sameChat({ conversationId: "c1", turns: [turn] }, { conversationId: "c2", turns: [turn] })).toBe(false);
+    expect(sameChat({ conversationId: undefined, turns: [] }, { conversationId: undefined, turns: [] })).toBe(false);
   });
 });
 
