@@ -22,6 +22,8 @@ export class StudioPanel {
   private problem: unknown = null;
   private notebookId: string | undefined;
   private busy = new Set<string>();
+  /** The kind of item the list is narrowed to; "" shows every kind. */
+  private filter = "";
   /** The item whose audio player is shown, with the saved file's address. */
   private playing: { id: string; url: string } | null = null;
 
@@ -53,6 +55,7 @@ export class StudioPanel {
       this.artifacts = null;
       this.problem = null;
       this.playing = null;
+      this.filter = "";
       reload = true;
     }
     if (reload && !this.active) this.stale = true;
@@ -124,6 +127,7 @@ export class StudioPanel {
     if (!this.active) return;
 
     // One button per kind of item: a click opens the dialog on that kind.
+    el.createDiv({ cls: "extendlm-section-label", text: t("generate_button") });
     const kinds = el.createDiv({ cls: "extendlm-kinds" });
     for (const info of STUDIO_KINDS) {
       const button = kinds.createEl("button", { cls: "extendlm-kind", attr: { "aria-label": kindLabel(info.kind) } });
@@ -147,21 +151,45 @@ export class StudioPanel {
       body.createDiv({ cls: "extendlm-muted", text: t("studio_empty") });
       return;
     }
-    for (const artifact of this.artifacts) this.renderItem(body, artifact);
+    // The list can be narrowed to one kind of item. Only kinds the notebook has are offered.
+    const counts = new Map<string, number>();
+    for (const artifact of this.artifacts) counts.set(artifact.kind, (counts.get(artifact.kind) ?? 0) + 1);
+    if (!counts.has(this.filter)) this.filter = "";
+    const heading = el.createDiv({ cls: "extendlm-studio-filter" });
+    heading.createSpan({ cls: "extendlm-section-label", text: t("studio_items_label") });
+    const select = heading.createEl("select", { cls: "dropdown", attr: { "aria-label": t("studio_filter_tip") } });
+    select.createEl("option", { value: "", text: t("studio_filter_all") + " (" + this.artifacts.length + ")" });
+    for (const [kind, count] of counts) select.createEl("option", { value: kind, text: kindLabel(kind) + " (" + count + ")" });
+    select.value = this.filter;
+    select.addEventListener("change", () => {
+      this.filter = select.value;
+      this.render();
+    });
+    // The label and the filter stand above the list, which scrolls by itself.
+    el.insertBefore(heading, body);
+    for (const artifact of this.artifacts) {
+      if (!this.filter || artifact.kind === this.filter) this.renderItem(body, artifact);
+    }
   }
 
   private renderItem(body: HTMLElement, artifact: Artifact): void {
+    // While an item is exported and written into the vault, by a click here or by itself once it is ready,
+    // its row shows a spinner and its buttons wait.
+    const saving = this.plugin.tracker.isSaving(artifact.id);
     const row = body.createDiv({ cls: "extendlm-artifact is-" + artifact.lifecycle });
-    setIcon(row.createSpan({ cls: "extendlm-artifact-icon" }), studioKindInfo(artifact.kind)?.icon ?? "sparkles");
+    row.toggleClass("is-saving", saving);
+    const icon = row.createSpan({ cls: "extendlm-artifact-icon" });
+    if (saving) icon.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+    else setIcon(icon, studioKindInfo(artifact.kind)?.icon ?? "sparkles");
     const text = row.createDiv({ cls: "extendlm-artifact-text" });
     text.createDiv({ cls: "extendlm-artifact-title", text: artifact.title || kindLabel(artifact.kind) });
-    text.createDiv({ cls: "extendlm-muted", text: kindLabel(artifact.kind) + " · " + t(("studio_lifecycle_" + artifact.lifecycle) as MessageKey) });
+    text.createDiv({ cls: "extendlm-muted", text: kindLabel(artifact.kind) + " · " + (saving ? t("studio_saving_row") : t(("studio_lifecycle_" + artifact.lifecycle) as MessageKey)) });
 
     const actions = row.createDiv({ cls: "extendlm-artifact-actions" });
     const button = (icon: string, label: string, work: () => Promise<void>): void => {
       const el = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
       setIcon(el, icon);
-      el.disabled = this.busy.has(artifact.id);
+      el.disabled = saving || this.busy.has(artifact.id);
       el.addEventListener("click", () => void this.run(artifact, work));
     };
     if (artifact.lifecycle === "ready") {
@@ -174,8 +202,9 @@ export class StudioPanel {
         });
       }
       if (file) {
-        button("file-symlink", t("studio_open"), async () => {
-          await this.plugin.app.workspace.getLeaf(false).openFile(file);
+        button("file-symlink", t("studio_open"), () => this.plugin.showFile(file));
+        button("download", t("studio_save_copy"), async () => {
+          await this.plugin.saveArtifact(artifact, true);
         });
       } else {
         button("download", t("studio_save"), async () => {

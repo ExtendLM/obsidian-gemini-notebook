@@ -68,6 +68,9 @@ export const freePath = (files: Pick<VaultFiles, "exists">, folder: string, name
 
 export class StudioTracker {
   private checking: Promise<number> | null = null;
+  private readonly saving = new Set<string>();
+  /** Called when an item starts or stops being saved, so its row can show that. */
+  savingChanged: (() => void) | null = null;
 
   constructor(
     private readonly api: ExtendLMApi,
@@ -81,6 +84,22 @@ export class StudioTracker {
 
   pending(): StudioJob[] {
     return this.jobs.filter((job) => job.status === "generating");
+  }
+
+  /** Whether the item is being exported and written into the vault right now. */
+  isSaving(artifactId: string): boolean {
+    return this.saving.has(artifactId);
+  }
+
+  private async whileSaving<T>(artifactId: string, work: () => Promise<T>): Promise<T> {
+    this.saving.add(artifactId);
+    this.savingChanged?.();
+    try {
+      return await work();
+    } finally {
+      this.saving.delete(artifactId);
+      this.savingChanged?.();
+    }
   }
 
   jobFor(artifactId: string): StudioJob | undefined {
@@ -102,17 +121,23 @@ export class StudioTracker {
   }
 
   /** A separate, editable copy. Keep the job's Markdown path and any existing canvas intact. */
-  async saveCanvas(target: NotebookTarget, map: { id: string; title: string }, folder: string): Promise<string> {
-    const exported = await this.api.exportArtifact(target, map.id, "mind_map", "json");
-    const root = exportedMindMap(exported.bytes);
-    if (folder) await this.files.ensureFolder(folder);
-    const path = freePath(this.files, folder, safeFileName(map.title || root.name), "canvas");
-    await this.files.writeText(path, JSON.stringify(mindMapToCanvas(root), null, 2));
-    return path;
+  saveCanvas(target: NotebookTarget, map: { id: string; title: string }, folder: string): Promise<string> {
+    return this.whileSaving(map.id, async () => {
+      const exported = await this.api.exportArtifact(target, map.id, "mind_map", "json");
+      const root = exportedMindMap(exported.bytes);
+      if (folder) await this.files.ensureFolder(folder);
+      const path = freePath(this.files, folder, safeFileName(map.title || root.name), "canvas");
+      await this.files.writeText(path, JSON.stringify(mindMapToCanvas(root), null, 2));
+      return path;
+    });
   }
 
   /** Exports a finished item and writes it into the folder; returns the new file's path. */
-  async save(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
+  save(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
+    return this.whileSaving(artifact.id, () => this.saveNow(target, artifact, folder, call));
+  }
+
+  private async saveNow(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
     const format = STUDIO_SAVE_FORMATS[artifact.kind];
     if (!format) throw new McpError("tool", "export_not_supported", { code: "export_not_supported" });
     const exported = await this.api.exportArtifact(target, artifact.id, artifact.kind, format.format, call);

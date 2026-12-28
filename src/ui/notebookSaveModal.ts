@@ -34,9 +34,9 @@ class NotebookSaveModal extends Modal {
     this.contentEl.createEl("p", { text: t("notebook_save_desc", { notebook: this.notebook }) });
     new Setting(this.contentEl)
       .setName(t("generate_folder"))
-      .setDesc(t("notebook_save_folder_desc"))
+      .setDesc(t("notebook_save_folder_desc") + " " + t("folder_hint"))
       .addText((text) => {
-        text.setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
+        text.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
         new FolderSuggest(this.app, text.inputEl);
       });
     for (const part of PARTS) {

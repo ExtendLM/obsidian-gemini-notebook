@@ -107,7 +107,7 @@ export interface GenerateRequest {
   sourceIds: string[];
   language: string;
   prompt?: string;
-  options: Record<string, string>;
+  options: Record<string, string | number | boolean | string[]>;
 }
 
 export interface ExportedFile {

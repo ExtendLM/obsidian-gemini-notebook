@@ -324,6 +324,7 @@ try {
   ];
   server.state.notebooks["0"][1].artifacts.push(...browserItems);
   const studioSave = await inObsidian(`
+    const slowDownloads = (ms) => requestUrl({ url: ${JSON.stringify(server.origin)} + "/__set", method: "POST", contentType: "application/json", body: JSON.stringify({ downloadDelayMs: ms }) });
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="studio"]').click();
     plugin.refreshViews("studio");
@@ -348,9 +349,79 @@ try {
     press(dialog, "Save");
     const first = await savedTo("Browser report");
     const setting = plugin.settings.studioFolder;
-    // The next one goes there without a question.
+    // The next one goes there without a question. While it is downloaded, its row turns and its buttons wait.
+    await slowDownloads(1500);
     (await row("Second report")).querySelector('[aria-label="Save to vault"]').click();
+    const turning = await wait(() => [...view.querySelectorAll(".extendlm-artifact.is-saving")].find((el) => el.innerText.includes("Second report")), 10000);
+    const whileSaving = turning ? { spinner: !!turning.querySelector(".extendlm-artifact-icon .extendlm-spinner"), line: turning.querySelector(".extendlm-muted").innerText, buttons: [...turning.querySelectorAll(".extendlm-artifact-actions button")].map((button) => button.getAttribute("aria-label") + ":" + button.disabled), others: [...view.querySelectorAll(".extendlm-artifact:not(.is-saving) .extendlm-artifact-actions button")].some((button) => button.disabled) } : null;
     const second = await savedTo("Second report");
+    await slowDownloads(0);
+    await sleep(300);
+    const afterSaving = { rows: view.querySelectorAll(".extendlm-artifact.is-saving").length, spinners: view.querySelectorAll(".extendlm-artifact .extendlm-spinner").length };
+    // The dialog for an audio overview offers what Gemini Notebook's own dialog offers, row by row.
+    [...view.querySelectorAll(".extendlm-kind")].find((button) => button.innerText.trim() === "Audio").click();
+    const genDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    const dropdowns = () => [...genDialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select")).map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
+    const pick = async (name, value) => { const select = [...genDialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === name).querySelector("select"); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const audioDialog = { deepDive: dropdowns().slice(1) };
+    await pick("Format", "brief");
+    audioDialog.brief = dropdowns().slice(1);
+    await pick("Format", "immersive");
+    audioDialog.immersive = dropdowns().slice(1);
+    // The other kinds: a video's style and review, a quiz's images and question types, a deck's review.
+    const rowNames = () => [...genDialog.querySelectorAll(".setting-item-name")].map((el) => el.innerText).filter(Boolean);
+    const between = (names, from, to) => names.slice(names.indexOf(from) + 1, names.indexOf(to));
+    await pick("What to make", "video");
+    const otherDialogs = { video: between(rowNames(), "What to make", "Instructions"), videoFormats: dropdowns()[1] };
+    await pick("Visual style", "custom");
+    otherDialogs.videoCustom = between(rowNames(), "What to make", "Instructions");
+    await pick("Format", "vertical");
+    otherDialogs.videoShort = between(rowNames(), "What to make", "Instructions");
+    await pick("What to make", "quiz");
+    otherDialogs.quiz = between(rowNames(), "What to make", "Instructions").slice(2);
+    otherDialogs.quizCount = between(rowNames(), "What to make", "Instructions")[0];
+    otherDialogs.quizTypes = [...genDialog.querySelectorAll(".extendlm-option-several label")].map((label) => label.innerText.trim() + ":" + label.querySelector("input").checked);
+    await pick("What to make", "slide_deck");
+    otherDialogs.deck = between(rowNames(), "What to make", "Instructions").slice(2);
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await sleep(300);
+    // The list narrowed to one kind of item, and back; the buttons above it are labelled.
+    const titles = () => [...view.querySelectorAll(".extendlm-artifact-title")].map((el) => el.innerText);
+    const choose = async (value) => { const select = view.querySelector(".extendlm-studio-filter select"); select.value = value; select.dispatchEvent(new Event("change")); await sleep(300); };
+    const filtering = { labels: [...view.querySelectorAll(".extendlm-pane:not(.is-hidden) .extendlm-section-label")].map((el) => el.innerText), options: [...view.querySelectorAll(".extendlm-studio-filter option")].map((el) => el.innerText), all: titles().length };
+    await choose("report");
+    filtering.reports = titles();
+    await choose("mind_map");
+    filtering.maps = titles().length;
+    await choose("");
+    filtering.back = titles().length;
+    // "Open" shows the saved file; a second click says it is already open instead of doing nothing.
+    clearNotices();
+    const openButton = async () => (await wait(async () => (await row("Browser report")).querySelector('[aria-label="Open"]'), 15000));
+    (await openButton()).click();
+    const opened = await wait(() => app.workspace.getActiveFile()?.basename === "Browser report", 15000);
+    const quiet = notices().filter((text) => /already open/.test(text)).length;
+    (await openButton()).click();
+    const again = await wait(() => notices().find((text) => /already open/.test(text)), 15000);
+    let tabsWithIt = 0;
+    app.workspace.iterateRootLeaves((leaf) => { if (leaf.getViewState().state?.file === first) tabsWithIt++; });
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    clearNotices();
+    const reopening = { opened: !!opened, quiet, again, tabsWithIt };
+    // A saved item can be saved once more, into a folder asked for this once; "Open" then leads to that copy.
+    const savedRow = await row("Browser report");
+    const savedButtons = [...savedRow.querySelectorAll(".extendlm-artifact-actions button")].map((button) => button.getAttribute("aria-label"));
+    savedRow.querySelector('[aria-label="Save a copy to another folder"]').click();
+    const copyDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save a copy to another folder"), 15000);
+    const copyField = copyDialog.querySelector('input[type="text"]');
+    const copying = { buttons: savedButtons, remember: copyDialog.innerText.includes("Remember this folder"), offered: copyField.value, note: copyDialog.querySelector(".extendlm-folder-note")?.innerText ?? null };
+    copyField.value = FOLDER + "/Copies";
+    copyField.dispatchEvent(new Event("input"));
+    press(copyDialog, "Save");
+    copying.copy = await wait(() => plugin.settings.jobs.find((job) => job.title === "Browser report" && job.path !== first)?.path, 15000);
+    copying.earlierKept = !!app.vault.getFileByPath(first);
+    copying.setting = plugin.settings.studioFolder;
+    clearNotices();
     const asked = q(".modal").length;
     const text = second ? await app.vault.adapter.read(second) : "";
     // The later steps start from the folder of the open note again.
@@ -358,14 +429,34 @@ try {
     await plugin.saveSettings();
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { shown, backedOut, first, setting, second, asked, text };
+    return { shown, backedOut, first, setting, second, asked, text, whileSaving, afterSaving, reopening, filtering, copying, audioDialog, otherDialogs };
   `);
   server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !browserItems.includes(artifact));
   assert.deepEqual(studioSave.shown, { title: "Save to vault", folder: FOLDER });
   assert.deepEqual([studioSave.backedOut, studioSave.setting, studioSave.asked], [0, FOLDER + "/Studio", 0]);
   assert.deepEqual([studioSave.first, studioSave.second], [FOLDER + "/Studio/Browser report.md", FOLDER + "/Studio/Second report.md"]);
   assert.ok(studioSave.text.includes("Made by the fake server."));
-  step("an item made in the browser asks for its folder; a remembered folder serves the next one");
+  assert.deepEqual(studioSave.whileSaving, { spinner: true, line: "Report · Saving to vault…", buttons: ["Save to vault:true", "Delete:true"], others: false });
+  assert.deepEqual(studioSave.afterSaving, { rows: 0, spinners: 0 });
+  assert.deepEqual(studioSave.audioDialog, {
+    deepDive: ["Format: Deep dive/Brief/Immersive", "Length: Default/Short/Long"],
+    brief: ["Format: Deep dive/Brief/Immersive"],
+    immersive: ["Format: Deep dive/Brief/Immersive", "Length: 5 minutes/10 minutes/20 minutes/30 minutes/40 minutes"],
+  });
+  assert.deepEqual(studioSave.otherDialogs, {
+    video: ["Format", "Visual style", "Review producer notes"],
+    videoFormats: "Format: Explainer/Short",
+    videoCustom: ["Format", "Visual style", "Custom visual style", "Review producer notes"],
+    videoShort: ["Format", "Review producer notes"],
+    quiz: ["Include images", "Question types"],
+    quizCount: "Number of questions",
+    quizTypes: ["Multiple choice:true", "Multiple select:true", "Fill in the blank:false", "Short answer:false"],
+    deck: ["Review slide outline"],
+  });
+  assert.deepEqual(studioSave.filtering, { labels: ["Generate", "Items"], options: ["All types (3)", "Mind map (1)", "Report (2)"], all: 3, reports: ["Browser report", "Second report"], maps: 1, back: 3 });
+  assert.deepEqual(studioSave.copying, { buttons: ["Open", "Save a copy to another folder", "Delete"], remember: false, offered: FOLDER, note: "“Browser report” is already in your vault at " + FOLDER + "/Studio/Browser report.md. You can save another copy below; the earlier file stays where it is.", copy: FOLDER + "/Copies/Browser report.md", earlierKept: true, setting: FOLDER + "/Studio" });
+  assert.deepEqual(studioSave.reopening, { opened: true, quiet: 0, again: "“Browser report” is already open.", tabsWithIt: 1 });
+  step("an item made in the browser asks for its folder; a remembered folder serves the next one, with a spinner while it is saved");
 
   // The whole notebook as a folder of notes, laid out like the extension's export to Obsidian.
   const savedNotebook = await inObsidian(`
@@ -454,15 +545,40 @@ try {
     await wait(() => q(".modal.extendlm-source-modal").length === 0, 5000);
     const closed = q(".modal.extendlm-source-modal").length === 0;
     app.workspace.getLeaf(false).detach();
+    // With no note open there is no folder to start from: the dialog offers one of its own. Every tab
+    // that shows a file is emptied; Obsidian still names the note that was open last.
+    for (let round = 0; round < 5; round++) {
+      const showing = [];
+      app.workspace.iterateRootLeaves((leaf) => { if (leaf.getViewState().state?.file) showing.push(leaf); });
+      if (showing.length === 0) break;
+      for (const leaf of showing) await leaf.setViewState({ type: "empty", state: {} });
+      await sleep(300);
+    }
+    const noNote = { tabsWithFile: 0 };
+    app.workspace.iterateRootLeaves((leaf) => { if (leaf.getViewState().state?.file) noNote.tabsWithFile++; });
+    web.querySelector('[aria-label="Save to vault as a note"]').click();
+    const lone = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
+    noNote.offered = lone.querySelector('input[type="text"]').value;
+    [...lone.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    await sleep(300);
+    // And "Send open file as source" has no open file: it asks which file to send.
+    const sendOpen = [...view.querySelectorAll(".extendlm-tabs-actions .extendlm-small-button")].find((button) => button.innerText.trim() === "Send open file as source");
+    sendOpen.click();
+    const picker = await wait(() => q(".prompt input")[0], 5000);
+    noNote.picker = picker ? { placeholder: picker.getAttribute("placeholder"), files: q(".prompt .suggestion-item").length > 0 } : null;
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await sleep(300);
+    noNote.pickerClosed = q(".prompt").length === 0;
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder, downloaded, switchAfterDownload: box.checked === checked };
+    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder, downloaded, switchAfterDownload: box.checked === checked, noNote };
   `);
   journal().splice(journal().indexOf(webSource), 1);
   assert.deepEqual(sourceRow.labels, ["View text", "Save to vault as a note", "Download as Markdown"]);
   assert.deepEqual(sourceRow.downloaded, { name: "Web page.md", text: sourceRow.text });
   assert.equal(sourceRow.switchAfterDownload, true);
+  assert.deepEqual(sourceRow.noNote, { tabsWithFile: 0, offered: "Gemini Notebook", picker: { placeholder: "Choose a file to add as a source", files: true }, pickerClosed: true });
   assert.ok(sourceRow.own && sourceRow.own.length === 1 && sourceRow.own[0].startsWith("Open “" + FOLDER + "/"), "a source from this vault does not open its file: " + JSON.stringify(sourceRow.own));
   assert.deepEqual(sourceRow.shown, { title: "Web page", text: "Web page | Text from the web.", link: "https://example.com/page", switchKept: true });
   assert.deepEqual([sourceRow.offered, sourceRow.path, sourceRow.closed, sourceRow.setting], [FOLDER, FOLDER + "/Sources/Web page.md", true, ""]);
@@ -609,8 +725,10 @@ try {
     saveButton().click();
     dialog = await saveDialog();
     const input = dialog.querySelector('input[type="text"]');
+    input.focus();
     input.value = FOLDER + "/Chats/";
     input.dispatchEvent(new Event("input"));
+    const field = { placeholder: input.getAttribute("placeholder"), hint: dialog.querySelector(".setting-item-description").innerText, offer: await wait(() => q(".suggestion-container .suggestion-item").map((el) => el.innerText).find((text) => text.startsWith("Create folder")), 5000) };
     dialog.querySelector(".checkbox-container").click();
     press(dialog, "Save");
     const saved = await wait(() => notices().find((text) => /Saved the chat to/.test(text)), 15000);
@@ -629,12 +747,13 @@ try {
     const singleText = single ? await app.vault.read(single) : "";
     app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
-    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText };
+    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText, field };
   `);
   assert.deepEqual([replaced.offered, replaced.backedOut], [FOLDER, { saved: 0, setting: "", active: "Alpha" }]);
   assert.deepEqual([replaced.setting, replaced.asked], [FOLDER + "/Chats", 0]);
   assert.match(replaced.second, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2} .+\.md$/);
   assert.notEqual(replaced.second, replaced.path);
+  assert.deepEqual(replaced.field, { placeholder: "Vault's top folder", hint: "Where the note goes. Empty means the vault's top folder. Pick a folder, or type a new name and it is created.", offer: "Create folder “" + FOLDER + "/Chats”" });
   assert.equal(replaced.single, FOLDER + "/Chats/Asked in the browser.md");
   assert.ok(replaced.singleText.includes("> [!question]\n> Asked in the browser?") && (replaced.singleText.match(/\[!question\]/g) || []).length === 1, "the note of one answer has more or less than that answer: " + replaced.singleText.slice(0, 300));
   assert.equal(replaced.afterCancel, 3);

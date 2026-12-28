@@ -7,7 +7,7 @@ import type { ExtendLMApi, NotebookTarget } from "../src/mcp/api";
 import { McpError } from "../src/mcp/errors";
 import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "../src/mindMap";
 import { safeFileName, StudioTracker, type StudioJob, type VaultFiles } from "../src/studio";
-import { STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
+import { missingText, optionDefault, optionValues, requestOptions, shownOptions, STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
 import { NoteSync, type SentMap } from "../src/sync";
 import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
 import { signedInApi } from "./helpers";
@@ -160,7 +160,7 @@ describe("questions limited to chosen sources", () => {
 describe("Studio items", () => {
   const start = async (tool: string, folder = "Studio"): Promise<StudioJob> => {
     const info = STUDIO_KINDS.find((candidate) => candidate.tool === tool)!;
-    const options = Object.fromEntries(info.options.map((option) => [option.key, option.values[0]]));
+    const options = requestOptions(info, Object.fromEntries(info.options.map((option) => [option.key, option.values[0]])), "en");
     const id = await api.generate(research, { tool, sourceIds: ["src-1"], language: "en", prompt: info.promptRequired ? "Summarise the sources." : undefined, options });
     return tracker.track(research, id, info.kind, info.kind + " from test", folder);
   };
@@ -169,6 +169,75 @@ describe("Studio items", () => {
     for (const info of STUDIO_KINDS) await start(info.tool);
     expect(server.state.notebooks["0"][0].artifacts.filter((artifact) => artifact.lifecycle === "generating").map((artifact) => artifact.kind)).toEqual(STUDIO_KINDS.map((info) => info.kind));
     expect(STUDIO_KINDS.every((info) => STUDIO_SAVE_FORMATS[info.kind])).toBe(true);
+  });
+
+  it("offers the audio formats of Gemini Notebook's own dialog, each with what it takes", async () => {
+    const audio = STUDIO_KINDS.find((info) => info.kind === "audio")!;
+    expect(audio.options[0].values).toEqual(["deep_dive", "brief", "immersive"]);
+    const rows = (chosen: Record<string, string>): string[] => shownOptions(audio, chosen).map((option) => option.key);
+    const length = audio.options[1];
+    // A deep dive has a length; "Long" only in English.
+    expect(rows({ format: "deep_dive" })).toEqual(["format", "length"]);
+    expect(optionValues(length, { format: "deep_dive" }, "en")).toEqual(["default", "short", "long"]);
+    expect(optionValues(length, { format: "deep_dive" }, "de")).toEqual(["default", "short"]);
+    expect(requestOptions(audio, { format: "deep_dive", length: "long" }, "en")).toEqual({ format: "deep_dive", length: "long" });
+    expect(requestOptions(audio, { format: "deep_dive", length: "long" }, "de")).toEqual({ format: "deep_dive", length: "default" });
+    // Brief shows no length, and the tool still gets one.
+    expect(rows({ format: "brief" })).toEqual(["format"]);
+    expect(requestOptions(audio, { format: "brief", length: "short" }, "en")).toEqual({ format: "brief", length: "default" });
+    // Immersive is sized in minutes, sent as a number, without a length.
+    expect(rows({ format: "immersive" })).toEqual(["format", "duration_minutes"]);
+    expect(requestOptions(audio, { format: "immersive", length: "short", duration_minutes: "20" }, "en")).toEqual({ format: "immersive", duration_minutes: 20 });
+    expect(requestOptions(audio, { format: "immersive" }, "fr")).toEqual({ format: "immersive", duration_minutes: 5 });
+    // The server takes every one of them, and refuses what the dialog never sends.
+    const choices: Record<string, string>[] = [{ format: "deep_dive", length: "long" }, { format: "brief" }, { format: "immersive", duration_minutes: "40" }];
+    for (const chosen of choices) {
+      await api.generate(research, { tool: audio.tool, sourceIds: ["src-1"], language: "en", options: requestOptions(audio, chosen, "en") });
+    }
+    await expect(api.generate(research, { tool: audio.tool, sourceIds: ["src-1"], language: "de", options: { format: "deep_dive", length: "long" } })).rejects.toBeTruthy();
+    await expect(api.generate(research, { tool: audio.tool, sourceIds: ["src-1"], language: "en", options: { format: "immersive", length: "default" } })).rejects.toBeTruthy();
+  });
+
+  it("offers what Gemini Notebook's dialogs offer for videos, quizzes and slide decks", async () => {
+    const kind = (name: string) => STUDIO_KINDS.find((info) => info.kind === name)!;
+    const start = (info: (typeof STUDIO_KINDS)[number]): Record<string, string> => Object.fromEntries(info.options.map((option) => [option.key, optionDefault(option)]));
+    const rows = (info: (typeof STUDIO_KINDS)[number], chosen: Record<string, string>): string[] => shownOptions(info, chosen).map((option) => option.key);
+
+    // A video is an Explainer with a visual style, or a Short (the tool's "vertical") without one.
+    const video = kind("video");
+    expect(video.options[0].values).toEqual(["explainer", "vertical"]);
+    expect(rows(video, start(video))).toEqual(["format", "visual_style", "review"]);
+    expect(requestOptions(video, start(video), "en")).toEqual({ format: "explainer", visual_style: "auto_select" });
+    expect(rows(video, { ...start(video), format: "vertical" })).toEqual(["format", "review"]);
+    expect(requestOptions(video, { ...start(video), format: "vertical", visual_style: "anime", review: "true" }, "en")).toEqual({ format: "vertical", review: true });
+    // "Custom" asks for a description, which the request cannot go without.
+    const custom = { ...start(video), visual_style: "custom" };
+    expect(rows(video, custom)).toEqual(["format", "visual_style", "custom_visual_style", "review"]);
+    expect(missingText(video, custom)?.key).toBe("custom_visual_style");
+    expect(missingText(video, start(video))).toBeUndefined();
+    expect(requestOptions(video, { ...custom, custom_visual_style: "  Ink sketches  " }, "en")).toEqual({ format: "explainer", visual_style: "custom", custom_visual_style: "Ink sketches" });
+
+    // A quiz's newer options go only when they were changed, so an older extension still takes the request.
+    const quiz = kind("quiz");
+    expect(rows(quiz, start(quiz))).toEqual(["count", "difficulty", "include_images", "question_types"]);
+    expect(requestOptions(quiz, start(quiz), "en")).toEqual({ count: "standard", difficulty: "medium" });
+    const changed = { ...start(quiz), include_images: "false", question_types: "short_answer,multiple_choice" };
+    expect(requestOptions(quiz, changed, "en")).toEqual({ count: "standard", difficulty: "medium", include_images: false, question_types: ["multiple_choice", "short_answer"] });
+
+    const deck = kind("slide_deck");
+    expect(requestOptions(deck, start(deck), "en")).toEqual({ format: "detailed_deck", length: "default" });
+    expect(requestOptions(deck, { ...start(deck), review: "true" }, "en")).toEqual({ format: "detailed_deck", length: "default", review: true });
+
+    // The server takes each of these requests.
+    const requests: [(typeof STUDIO_KINDS)[number], Record<string, string>][] = [
+      [video, start(video)],
+      [video, { ...start(video), format: "vertical", review: "true" }],
+      [video, { ...custom, custom_visual_style: "Ink sketches" }],
+      [quiz, changed],
+      [deck, { ...start(deck), review: "true" }],
+    ];
+    for (const [info, chosen] of requests) await api.generate(research, { tool: info.tool, sourceIds: ["src-1"], language: "en", options: requestOptions(info, chosen, "en") });
+    await expect(api.generate(research, { tool: video.tool, sourceIds: ["src-1"], language: "en", options: { format: "explainer", visual_style: "custom" } })).rejects.toBeTruthy();
   });
 
   it.each(["brief", "explainer", "vertical"])("sends the required video options for %s", async (format) => {
@@ -189,6 +258,18 @@ describe("Studio items", () => {
     expect(vault.texts.get(job.path!)).toContain("Made by the fake server.");
     expect(vault.folders.has("Studio")).toBe(true);
     expect(changes).toEqual(["saved:" + job.path]);
+  });
+
+  it("says that an item is being saved while it is, and not after", async () => {
+    const seen: boolean[] = [];
+    tracker.savingChanged = () => seen.push(tracker.isSaving("art-audio"));
+    expect(tracker.isSaving("art-audio")).toBe(false);
+    await tracker.save(research, { id: "art-audio", title: "Deep dive", kind: "audio" }, "Studio");
+    expect(seen).toEqual([true, false]);
+    // A save that fails ends the same way.
+    seen.length = 0;
+    await expect(tracker.save(research, { id: "art-audio", title: "Deep dive", kind: "nonsense" }, "Studio")).rejects.toMatchObject({ detail: { code: "export_not_supported" } });
+    expect(seen).toEqual([true, false]);
   });
 
   it("turns a mind map into a note with a diagram and an outline", async () => {

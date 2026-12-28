@@ -13,10 +13,13 @@ export interface FolderChoice {
 
 interface FolderPrompt {
   title: string;
+  /** A line above the field, such as what is in the vault already. */
+  note?: string;
   /** The folder the field starts with. */
   folder: string;
   folderDesc: string;
-  rememberDesc: string;
+  /** What remembering the folder does; without it the dialog has no such switch (a one-off choice). */
+  rememberDesc?: string;
 }
 
 class FolderModal extends Modal {
@@ -35,17 +38,21 @@ class FolderModal extends Modal {
 
   override onOpen(): void {
     this.setTitle(this.prompt.title);
+    if (this.prompt.note) this.contentEl.createEl("p", { cls: "extendlm-folder-note", text: this.prompt.note });
     new Setting(this.contentEl)
       .setName(t("generate_folder"))
-      .setDesc(this.prompt.folderDesc)
+      .setDesc(this.prompt.folderDesc + " " + t("folder_hint"))
       .addText((text) => {
-        text.setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
+        text.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
         new FolderSuggest(this.app, text.inputEl);
       });
-    new Setting(this.contentEl)
-      .setName(t("common_remember_folder"))
-      .setDesc(this.prompt.rememberDesc)
-      .addToggle((toggle) => toggle.setValue(this.remember).onChange((value) => (this.remember = value)));
+    const rememberDesc = this.prompt.rememberDesc;
+    if (rememberDesc !== undefined) {
+      new Setting(this.contentEl)
+        .setName(t("common_remember_folder"))
+        .setDesc(rememberDesc)
+        .addToggle((toggle) => toggle.setValue(this.remember).onChange((value) => (this.remember = value)));
+    }
     new Setting(this.contentEl)
       .addButton((button) =>
         button

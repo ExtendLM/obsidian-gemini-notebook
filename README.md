@@ -22,7 +22,7 @@ without leaving Obsidian.
 
 Everything lives in one sidebar (the speech-bubble icon in the ribbon). At the top you choose the notebook and see
 whether your browser is connected. Below are three tabs, each using the sidebar's full height: **Sources**,
-**Chat** and **Studio**. Their actions are labelled buttons: **Send source** and **Add file** on the Sources tab, one
+**Chat** and **Studio**. Their actions are labelled buttons: **Send open file as source** and **Add file** on the Sources tab, one
 button per kind of item on the Studio tab, and **@ File** next to the question box.
 
 ![The sidebar next to a note, on the Chat tab: a question, its answer with citations, and the buttons to copy, insert or save it](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
@@ -64,18 +64,21 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   - **Save chat as a note** (the stacked disks icon) writes the whole conversation into a new note: every question as a
     callout, its answer under it, and the sources with links to your vault files where it knows them. Every
     answer also has **Save as note**, for just that question and answer. Saving asks for the folder, starting
-    at the folder of the note you have open; switch on **Remember this folder** and later chats are saved
-    there without asking. You can change or clear that folder under **Folder for saved chats** in the
-    settings.
+    at the folder of the note you have open, or at "Gemini Notebook" when no note is open. A folder name
+    that does not exist yet is created. Switch on **Remember this folder** and later chats are saved there
+    without asking. You can change or clear that folder under **Folder for saved chats** in the settings.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
-  infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
+  infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes,
+  a video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini Notebook needs a few minutes for one; the plugin saves
   the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
   - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
     new board and keeps your edits to previous copies.
   - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or
-    delete it from the notebook.
+    delete it from the notebook. The list can be narrowed to one type of item. While an item is being saved,
+    its row shows a spinner and its buttons wait. Opening a file that is already open goes to its tab. A
+    saved item can be saved once more into another folder.
   - An item you made in the browser has no folder yet, so saving it asks for one, starting at the folder of
     the note you have open. Switch on **Remember this folder** and later Studio files go there without
     asking; it is the **Folder for Studio files** in the settings, which also starts the dialog for a new

@@ -62,7 +62,7 @@ export class SourcesPanel {
       button.createSpan({ text: label });
       button.addEventListener("click", work);
     };
-    labelled("upload", t("sources_send_note"), t("command_send_note"), () => this.plugin.sendActiveFile());
+    labelled("upload", t("sources_send_note"), t("sources_send_note_tip"), () => void this.plugin.sendActiveFile());
     labelled("paperclip", t("sources_add_file"), t("sources_pick_file"), () => {
       void pickVaultFile(this.plugin.app, t("sources_pick_file"), isSendable).then((file) => (file ? this.plugin.sendFiles([file], "source") : undefined));
     });
@@ -98,7 +98,7 @@ export class SourcesPanel {
     };
     const own = this.plugin.vaultFileOf(source.id);
     if (own) {
-      action("file-symlink", t("source_open_file", { path: own.path }), () => void this.plugin.app.workspace.getLeaf("tab").openFile(own));
+      action("file-symlink", t("source_open_file", { path: own.path }), () => void this.plugin.showFile(own).catch((error: unknown) => this.plugin.report(error)));
       return;
     }
     action("eye", t("source_view"), () => new SourceModal(this.plugin.app, this.plugin, source).open());

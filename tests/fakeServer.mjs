@@ -15,13 +15,35 @@ const CONNECTION = "conn_fake_browser_0001";
 
 // Generating tools: the kind each makes and the options it refuses to go without.
 const GENERATORS = {
-  generate_audio_overview: { kind: "audio", required: ["format", "length"] },
-  generate_video_overview: { kind: "video", required: ["format"] },
+  // Like the real server: Immersive is sized in minutes and takes no length; the others need a length, and
+  // "long" is for English deep dives.
+  generate_audio_overview: {
+    kind: "audio",
+    required: ["format"],
+    valid: (args) =>
+      args.format === "immersive"
+        ? args.length === undefined && (args.duration_minutes === undefined || [5, 10, 20, 30, 40].includes(args.duration_minutes))
+        : ["default", "short", "long"].includes(args.length) && args.duration_minutes === undefined && (args.length !== "long" || (args.language === "en" && args.format === "deep_dive")),
+  },
+  // A style goes with every format but vertical (Short); "custom" needs its description.
+  generate_video_overview: {
+    kind: "video",
+    required: ["format"],
+    valid: (args) =>
+      (args.review === undefined || typeof args.review === "boolean") &&
+      (args.format === "vertical"
+        ? args.visual_style === undefined && args.custom_visual_style === undefined
+        : typeof args.visual_style === "string" && (args.visual_style === "custom" ? typeof args.custom_visual_style === "string" && /\S/.test(args.custom_visual_style) : args.custom_visual_style === undefined)),
+  },
   generate_report: { kind: "report", required: ["format", "prompt"] },
-  generate_quiz: { kind: "quiz", required: ["count", "difficulty"] },
+  generate_quiz: {
+    kind: "quiz",
+    required: ["count", "difficulty"],
+    valid: (args) => (args.include_images === undefined || typeof args.include_images === "boolean") && (args.question_types === undefined || (Array.isArray(args.question_types) && args.question_types.length > 0)),
+  },
   generate_flashcards: { kind: "flashcards", required: ["count", "difficulty"] },
   generate_mind_map: { kind: "mind_map", required: [] },
-  generate_slide_deck: { kind: "slide_deck", required: ["format", "length"] },
+  generate_slide_deck: { kind: "slide_deck", required: ["format", "length"], valid: (args) => args.review === undefined || typeof args.review === "boolean" },
   generate_infographic: { kind: "infographic", required: ["orientation", "visual_style", "detail_level"] },
 };
 const UPLOAD_NAMES = {
@@ -95,6 +117,8 @@ export const startFakeServer = async (port = 0) => {
     // can put one here as if it had been held in the browser.
     chats: {},
     chatPageSize: 2,
+    // How long a download waits before it answers, to see what the plugin shows meanwhile.
+    downloadDelayMs: 0,
     // Prepared answers by question, for demos: { answer, citations: [{ source: "<source title>", text }] }.
     answers: {},
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
@@ -426,6 +450,7 @@ export const startFakeServer = async (port = 0) => {
     if (!meta[META_CAPABILITIES].extensions || !meta[META_CAPABILITIES].extensions[TASKS_EXTENSION]) return rpcError(res, 200, message.id, -32602, "This fake only runs task tools as tasks");
     if (GENERATORS[params.name]) {
       const missing = GENERATORS[params.name].required.filter((key) => typeof args[key] !== "string" || !args[key].trim());
+      if (missing.length === 0 && GENERATORS[params.name].valid && !GENERATORS[params.name].valid(args)) missing.push("options");
       const sourcesGiven = Array.isArray(args.source_ids) && args.source_ids.length > 0;
       if (missing.length > 0 || !sourcesGiven || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(args.language || "") || (args.prompt !== undefined && !/\S/.test(args.prompt))) return rpcStream(res, message.id, toolError("invalid_arguments"));
     }
@@ -544,8 +569,11 @@ export const startFakeServer = async (port = 0) => {
         if (url.pathname.startsWith("/download/") && req.method === "GET") {
           const exported = state.exports[url.pathname.slice("/download/".length)];
           if (!exported) return send(res, 404, "Not found");
-          res.writeHead(200, { "Content-Type": exported.mime, "Content-Length": exported.bytes.length });
-          return res.end(exported.bytes);
+          const reply = () => {
+            res.writeHead(200, { "Content-Type": exported.mime, "Content-Length": exported.bytes.length });
+            res.end(exported.bytes);
+          };
+          return state.downloadDelayMs ? void setTimeout(reply, state.downloadDelayMs) : reply();
         }
         if (url.pathname === "/__state") return send(res, 200, { ...state, exports: undefined, tasks: undefined, idempotency: undefined, uploads: Object.fromEntries(Object.entries(state.uploads).map(([id, upload]) => [id, { filename: upload.filename, size: upload.bytes ? upload.bytes.length : null }])) });
         if (url.pathname === "/__set" && req.method === "POST") { Object.assign(state, JSON.parse(body.toString("utf8"))); return send(res, 200, {}); }

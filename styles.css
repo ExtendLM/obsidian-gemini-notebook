@@ -184,6 +184,8 @@ button.extendlm-tab.is-active {
 
 .extendlm-tabs-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--size-2-1);
   margin-inline-start: auto;
@@ -619,4 +621,47 @@ button.extendlm-select-notebook {
   max-height: 60vh;
   overflow-y: auto;
   user-select: text;
+}
+
+/* A Studio item's buttons wait while the item is being saved. */
+.extendlm-artifact-actions .clickable-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* A small heading above a part of a tab: what the buttons make, what the list holds. */
+.extendlm-section-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+/* The Studio list's heading with the choice of one kind of item at its end. */
+.extendlm-studio-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-1);
+}
+
+.extendlm-studio-filter select {
+  max-width: 60%;
+  font-size: var(--font-ui-smaller);
+}
+
+/* The question types of a quiz: several boxes, one under the other. */
+.extendlm-option-several {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-2-2);
+}
+
+.extendlm-option-several label {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
 }

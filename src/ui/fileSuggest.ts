@@ -1,5 +1,8 @@
 import { AbstractInputSuggest, FuzzySuggestModal, TFile, TFolder, type App } from "obsidian";
 
+import { t } from "../i18n";
+import { validFolder } from "../obsidian/noteFiles";
+
 class FileModal extends FuzzySuggestModal<TFile> {
   private settled = false;
 
@@ -47,8 +50,17 @@ export const pickVaultFile = (app: App, placeholder: string, accept: (file: TFil
     new FileModal(app, placeholder, files, resolve).open();
   });
 
-/** Suggests the vault's folders under a text field. */
-export class FolderSuggest extends AbstractInputSuggest<TFolder> {
+interface FolderOffer {
+  path: string;
+  /** No folder has this name yet: it is made when something is saved there. */
+  create: boolean;
+}
+
+/**
+ * Suggests the vault's folders under a text field, and the typed name as a folder to create when the vault
+ * has none like it, so a vault without folders still has something to choose.
+ */
+export class FolderSuggest extends AbstractInputSuggest<FolderOffer> {
   constructor(
     app: App,
     private readonly input: HTMLInputElement,
@@ -56,20 +68,24 @@ export class FolderSuggest extends AbstractInputSuggest<TFolder> {
     super(app, input);
   }
 
-  protected getSuggestions(query: string): TFolder[] {
-    const wanted = query.trim().toLowerCase();
-    return this.app.vault
+  protected getSuggestions(query: string): FolderOffer[] {
+    const typed = query.trim().replace(/^\/+|\/+$/g, "");
+    const wanted = typed.toLowerCase();
+    const offers: FolderOffer[] = this.app.vault
       .getAllLoadedFiles()
       .filter((file): file is TFolder => file instanceof TFolder && !file.isRoot() && file.path.toLowerCase().includes(wanted))
-      .slice(0, 50);
+      .slice(0, 50)
+      .map((folder) => ({ path: folder.path, create: false }));
+    if (typed && validFolder(typed) && !offers.some((offer) => offer.path.toLowerCase() === wanted)) offers.push({ path: typed, create: true });
+    return offers;
   }
 
-  override renderSuggestion(folder: TFolder, el: HTMLElement): void {
-    el.setText(folder.path);
+  override renderSuggestion(offer: FolderOffer, el: HTMLElement): void {
+    el.setText(offer.create ? t("folder_create", { folder: offer.path }) : offer.path);
   }
 
-  override selectSuggestion(folder: TFolder): void {
-    this.setValue(folder.path);
+  override selectSuggestion(offer: FolderOffer): void {
+    this.setValue(offer.path);
     this.input.dispatchEvent(new Event("input"));
     this.close();
   }

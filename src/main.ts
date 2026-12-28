@@ -2,7 +2,7 @@
 // its Studio items, through the ExtendLM MCP server and the ExtendLM extension in the user's browser. This
 // file holds the plugin's state and actions; the windows are in ui/, the server calls in mcp/.
 
-import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile } from "obsidian";
+import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
@@ -23,12 +23,13 @@ import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
-import type { StudioKindInfo } from "./studioKinds";
+import { requestOptions, type StudioKindInfo } from "./studioKinds";
 import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
+import { pickVaultFile } from "./ui/fileSuggest";
 import { chooseFolder } from "./ui/folderModal";
 import { chooseNotebookSave } from "./ui/notebookSaveModal";
 import { NEW_NOTEBOOK, pickAccount, pickMindMap, pickNotebook } from "./ui/pickers";
@@ -39,6 +40,8 @@ import { promptText } from "./ui/textPrompt";
 const ACCOUNTS_CACHE_MS = 60_000;
 const SOURCES_CACHE_MS = 120_000;
 const SUMMARY_NOTICE_MS = 10_000;
+/** Where saves start when no note is open and no folder is remembered; it is made when first used. */
+const DEFAULT_FOLDER = "Gemini Notebook";
 /** How long the text of a download stays in memory for the app to save it. */
 const DOWNLOAD_URL_MS = 60_000;
 const STUDIO_POLL_MS = 30_000;
@@ -121,6 +124,8 @@ export default class ExtendLMPlugin extends Plugin {
       (job) => this.target(job),
       (job) => this.studioJobChanged(job),
     );
+    // A row shows that its item is being saved; nothing has to be read again for that.
+    this.tracker.savingChanged = () => this.refreshViews();
     this.status.connection = this.session.isSignedIn() ? "unknown" : "signed_out";
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
@@ -490,11 +495,14 @@ export default class ExtendLMPlugin extends Plugin {
     return item;
   }
 
-  /** Sends the open file to the notebook as a source; the sidebar's "Send source" button. */
-  sendActiveFile(): void {
-    const file = this.app.workspace.getActiveFile();
-    if (file && isSendable(file)) void this.sendFiles([file], "source");
-    else new Notice(t("chat_no_note"));
+  /**
+   * Sends the open file to the notebook as a source; the sidebar's "Send open file as source" button. With
+   * nothing open, or with a file that cannot be a source, the user picks what to send instead.
+   */
+  async sendActiveFile(): Promise<void> {
+    const open = this.openFile();
+    const file = open && isSendable(open) ? open : await pickVaultFile(this.app, t("sources_pick_file"), isSendable);
+    if (file) await this.sendFiles([file], "source");
   }
 
   async sendFiles(files: TFile[], kind: SendKind = "source"): Promise<void> {
@@ -998,16 +1006,55 @@ export default class ExtendLMPlugin extends Plugin {
 
   /** The folder of the note that is open, where the save dialog starts; without one, the folder for Studio files. */
   private openFolder(): string {
-    const parent = this.app.workspace.getActiveFile()?.parent;
+    const parent = this.openNoteFolder();
     if (!parent) return this.studioFolder();
     return parent.isRoot() ? "" : parent.path;
+  }
+
+  /**
+   * Opens a vault file. When a tab already shows it, that tab comes to the front and a notice says the file
+   * is already open, so the button that asked never looks as if it did nothing.
+   */
+  async showFile(file: TFile): Promise<void> {
+    const tabs: WorkspaceLeaf[] = [];
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (leaf.getViewState().state?.file === file.path) tabs.push(leaf);
+    });
+    const shown = tabs[0];
+    if (!shown) {
+      await this.app.workspace.getLeaf(false).openFile(file);
+      return;
+    }
+    await this.app.workspace.revealLeaf(shown);
+    this.app.workspace.setActiveLeaf(shown, { focus: true });
+    new Notice(t("file_already_open", { title: file.basename }));
+  }
+
+  /**
+   * The file in use, as long as it is still open in a tab. Obsidian goes on naming the last file after its
+   * tab is closed; with nothing open there is no file to send and no folder to start from.
+   */
+  private openFile(): TFile | null {
+    const file = this.app.workspace.getActiveFile();
+    if (!file) return null;
+    // Only tabs count: the sidebar's own panes (backlinks, outline) keep naming the last file too.
+    let open = false;
+    this.app.workspace.iterateRootLeaves((leaf) => {
+      if (leaf.getViewState().state?.file === file.path) open = true;
+    });
+    return open ? file : null;
+  }
+
+  private openNoteFolder(): TFolder | null {
+    return this.openFile()?.parent ?? null;
   }
 
   studioFolder(): string {
     const remembered = rememberedFolder(this.settings.studioFolder);
     if (remembered !== null) return remembered ? normalizePath(remembered) : "";
-    const parent = this.app.workspace.getActiveFile()?.parent;
-    return parent && !parent.isRoot() ? parent.path : "";
+    const parent = this.openNoteFolder();
+    if (!parent) return DEFAULT_FOLDER;
+    return parent.isRoot() ? "" : parent.path;
   }
 
   /**
@@ -1068,7 +1115,7 @@ export default class ExtendLMPlugin extends Plugin {
       const target = await this.target(notebook);
       const sourceIds = await this.enabledSourceIds(false);
       if (sourceIds.length === 0) throw new McpError("tool", "all_sources_off", { code: "all_sources_off" });
-      const id = await this.api.generate(target, { tool: choice.info.tool, sourceIds, language: choice.language, prompt: choice.prompt, options: choice.options });
+      const id = await this.api.generate(target, { tool: choice.info.tool, sourceIds, language: choice.language, prompt: choice.prompt, options: requestOptions(choice.info, choice.options, choice.language) });
       await this.tracker.track(target, id, choice.info.kind, title, choice.folder);
     });
     new Notice(t("studio_started", { title, folder: choice.folder || t("studio_vault_root") }), SUMMARY_NOTICE_MS);
@@ -1077,11 +1124,24 @@ export default class ExtendLMPlugin extends Plugin {
 
   /**
    * Saves a finished Studio item into the vault now and returns the file's path; null when the user backs out
-   * of choosing its folder.
+   * of choosing its folder. With `copy`, an item that is saved already is saved once more, into a folder
+   * that is asked for; "Open" then leads to that newest copy, and the earlier file stays where it is.
    */
-  async saveArtifact(artifact: Artifact): Promise<string | null> {
+  async saveArtifact(artifact: Artifact, copy = false): Promise<string | null> {
     const notebook = await this.currentNotebook();
-    const folder = await this.itemFolder(artifact.id, t("studio_save"));
+    // Another copy of an item that is saved already goes wherever the user says, this once.
+    const savedAt = this.tracker.jobFor(artifact.id)?.path;
+    const folder = copy
+      ? ((
+          await chooseFolder(this.app, {
+            title: t("studio_save_copy"),
+            // The dialog says that the item is in the vault already, and where: another copy is a choice.
+            note: savedAt && this.app.vault.getFileByPath(savedAt) ? t("studio_save_copy_note", { title: artifact.title, path: savedAt }) : undefined,
+            folder: this.openFolder(),
+            folderDesc: t("studio_save_folder_desc"),
+          })
+        )?.folder ?? null)
+      : await this.itemFolder(artifact.id, t("studio_save"));
     if (folder === null) return null;
     this.setActivity(t("studio_saving", { title: artifact.title }));
     try {

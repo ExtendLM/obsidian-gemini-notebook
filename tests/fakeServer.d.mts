@@ -18,6 +18,7 @@ export interface FakeServer {
     chats: Record<string, { conversation_id: string; turns: { question: string; answer: string; citations: Record<string, unknown>[]; citation_mappings: Record<string, unknown>[] }[] }>;
     chatPageSize: number;
     sourcePageSize?: number;
+    downloadDelayMs: number;
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;
     requests: { method: string; name: string }[];

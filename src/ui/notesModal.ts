@@ -42,8 +42,8 @@ class ImportModal extends Modal {
     this.setTitle(this.words.title);
     const el = this.contentEl;
     el.createEl("p", { text: this.words.desc });
-    new Setting(el).setName(t("generate_folder")).addText((input) => {
-      input.setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
+    new Setting(el).setName(t("generate_folder")).setDesc(t("folder_hint")).addText((input) => {
+      input.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
       new FolderSuggest(this.app, input.inputEl);
     });
     const selected = new Set<string>();
