@@ -161,22 +161,26 @@ export default class ExtendLMPlugin extends Plugin {
     this.refreshStatus();
   }
 
+  /** A revoked session must hide the notebook and tabs just like a manual sign-out. */
+  private showSignedOut(): void {
+    this.accountsCache = null;
+    this.sourcesCache = null;
+    this.status = { connection: "signed_out", activity: null };
+    this.refreshViews();
+  }
+
   /** A failure that says the browser side is gone also changes the status line. */
   private noteProblem(error: unknown): void {
     if (isConnectionProblem(error)) this.status = { ...this.status, connection: "disconnected", error };
     else if (isMcpError(error) && error.kind === "network") this.status = { ...this.status, connection: "error", error };
-    else if (isMcpError(error) && error.kind === "sign_in_required") this.status = { ...this.status, connection: "signed_out", error: undefined };
+    else if (isMcpError(error) && error.kind === "sign_in_required") return this.showSignedOut();
     else return;
     this.refreshStatus();
   }
 
   /** Asks the server whether the extension is connected. It is not counted as an action. */
   async checkStatus(): Promise<void> {
-    if (!this.session.isSignedIn()) {
-      this.status = { ...this.status, connection: "signed_out", error: undefined };
-      this.refreshStatus();
-      return;
-    }
+    if (!this.session.isSignedIn()) return this.showSignedOut();
     if (this.status.connection === "checking") return;
     this.status = { ...this.status, connection: "checking", error: undefined };
     this.refreshStatus();
@@ -184,8 +188,8 @@ export default class ExtendLMPlugin extends Plugin {
       const connected = await this.api.extensionConnected();
       this.status = { ...this.status, connection: connected ? "connected" : "disconnected", error: connected ? undefined : new McpError("tool", "extension_disconnected", { code: "extension_disconnected" }) };
     } catch (error) {
-      if (isMcpError(error) && error.kind === "sign_in_required") this.status = { ...this.status, connection: "signed_out", error: undefined };
-      else this.status = { ...this.status, connection: isConnectionProblem(error) ? "disconnected" : "error", error };
+      if (isMcpError(error) && error.kind === "sign_in_required") return this.showSignedOut();
+      this.status = { ...this.status, connection: isConnectionProblem(error) ? "disconnected" : "error", error };
     }
     this.refreshStatus();
   }
@@ -216,11 +220,8 @@ export default class ExtendLMPlugin extends Plugin {
 
   async signOut(): Promise<void> {
     await this.session.signOut();
-    this.accountsCache = null;
-    this.sourcesCache = null;
-    this.status = { connection: "signed_out", activity: null };
+    this.showSignedOut();
     new Notice(t("sign_out_done"));
-    this.refreshViews();
   }
 
   /**
@@ -394,7 +395,6 @@ export default class ExtendLMPlugin extends Plugin {
     return item;
   }
 
-  /** Sends vault files to the chosen notebook: as sources, or (notes only) as notes in its notes list. */
   /** Sends the open file to the notebook as a source; the sidebar's "Send note" button. */
   sendActiveFile(): void {
     const file = this.app.workspace.getActiveFile();
@@ -413,14 +413,6 @@ export default class ExtendLMPlugin extends Plugin {
     try {
       const notebook = await this.currentNotebook();
       const name = notebookLabel(notebook, t("notebook_untitled"));
-      if (wanted.length > 1) {
-        const confirmed = await confirm(this.app, {
-          title: t("send_confirm_title"),
-          text: t(kind === "note" ? "send_confirm_text_notes" : "send_confirm_text", { count: wanted.length, notebook: name }),
-          confirmLabel: t("send_confirm_button"),
-        });
-        if (!confirmed) return;
-      }
       const items = wanted.map((file) => this.itemFor(file));
       const report = await this.sendWithProgress(notebook, items, kind);
       this.showSendResult(report, name, items, skipped, kind);
@@ -429,24 +421,47 @@ export default class ExtendLMPlugin extends Plugin {
     }
   }
 
+  /** Combine the batch question and the replacement warning. A retry after sign-in can reuse the
+   * answer only for the same sources. Chat normally sends its attachments without a batch question. */
+  private sendConfirmation(notebook: SavedNotebook, count: number, kind: SendKind | "chat") {
+    const name = notebookLabel(notebook, t("notebook_untitled"));
+    let approved: ReadonlyMap<string, string> | undefined;
+    return async (replacements: ReadonlyMap<string, string>): Promise<boolean> => {
+      if (approved && [...replacements.keys()].every((id) => approved?.has(id))) return true;
+      if (kind === "chat" && !replacements.size) return true;
+      const replacing = replacements.size > 0;
+      const accepted = await confirm(this.app, {
+        title: replacing ? tCount("send_replace_title", replacements.size, { notebook: name }) : t("send_confirm_title"),
+        text: replacing
+          ? tCount("send_replace", count)
+          : t(kind === "note" ? "send_confirm_text_notes" : "send_confirm_text", { count, notebook: name }),
+        items: [...replacements.values()],
+        confirmLabel: t(replacing ? "send_replace_button" : "send_confirm_button"),
+      });
+      if (accepted) approved = replacements;
+      return accepted;
+    };
+  }
+
   private async sendWithProgress(notebook: SavedNotebook, items: NoteItem[], kind: SendKind): Promise<SendReport> {
     const abort = new AbortController();
-    let progressText: HTMLElement | null = null;
-    let progress: Notice | null = null;
-    if (items.length > 1) {
-      const fragment = createFragment();
-      progressText = fragment.createSpan();
-      fragment.createEl("button", { text: t("common_cancel"), cls: "extendlm-notice-cancel" }).addEventListener("click", () => abort.abort());
-      progress = new Notice(fragment, 0);
-    }
+    const confirmSend = this.sendConfirmation(notebook, items.length, kind);
+    const progress: { notice?: Notice; label?: HTMLElement } = {};
     try {
       return await this.withAccess(async () => {
         const report = await this.sync.send(await this.target(notebook), items, {
           kind,
+          confirmSend,
           signal: abort.signal,
           onProgress: (index, total, title) => {
+            if (total > 1 && !progress.notice) {
+              const fragment = createFragment();
+              progress.label = fragment.createSpan();
+              fragment.createEl("button", { text: t("common_cancel"), cls: "extendlm-notice-cancel" }).addEventListener("click", () => abort.abort());
+              progress.notice = new Notice(fragment, 0);
+            }
             const text = t("send_progress", { index, total, title });
-            progressText?.setText(text);
+            progress.label?.setText(text);
             this.setActivity(text);
           },
         });
@@ -457,7 +472,7 @@ export default class ExtendLMPlugin extends Plugin {
         return report;
       });
     } finally {
-      progress?.hide();
+      progress.notice?.hide();
       this.setActivity(null);
       this.sourcesCache = null;
     }
@@ -520,17 +535,24 @@ export default class ExtendLMPlugin extends Plugin {
 
   async askNotebook(question: string, conversationFor: (notebookId: string) => string | undefined, options: AskOptions): Promise<AskResult> {
     const notebook = await this.currentNotebook();
+    const items = options.files.map((file) => this.itemFor(file));
+    const confirmSend = this.sendConfirmation(notebook, items.length, "chat");
     return this.withAccess(async () => {
       const target = await this.target(notebook);
       const added: string[] = [];
-      for (const file of options.files) {
-        options.onStatus(t("chat_updating_note", { title: file.basename }));
-        const report = await this.sync.send(target, [this.itemFor(file)], { signal: options.signal });
+      if (items.length) {
+        const report = await this.sync.send(target, items, {
+          signal: options.signal,
+          confirmSend,
+          stopOnFailure: true,
+          onProgress: (_index, _total, title) => options.onStatus(t("chat_updating_note", { title })),
+        });
+        if (report.added || report.updated) this.sourcesCache = null;
         const problem = report.stoppedBy ?? report.failed[0]?.error;
         if (problem) throw problem instanceof Error ? problem : new Error(describeError(problem));
         added.push(...Object.values(report.ids));
-        if (report.added || report.updated) this.sourcesCache = null;
       }
+      if (options.signal.aborted) throw new McpError("cancelled", "Question cancelled");
       // Only a notebook with sources switched off needs its question limited; that costs reading the list.
       let sourceIds: string[] | undefined;
       if ((this.settings.disabledSources[notebook.id] ?? []).length > 0) {

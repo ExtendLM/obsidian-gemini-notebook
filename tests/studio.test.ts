@@ -76,7 +76,14 @@ describe("files as sources", () => {
     expect(sent["nb-journal"]["Papers/Report.pdf"].parts?.length).toBe(1);
     const oldIds = sourcesOf(1).map((source) => source.id);
     // A newer file replaces all the old parts.
-    expect(await sync.send(journal, [item(200)])).toMatchObject({ updated: 1 });
+    const asked: string[][] = [];
+    expect(await sync.send(journal, [item(200)], {
+      confirmSend: async (replacements) => {
+        asked.push([...replacements.keys()]);
+        return true;
+      },
+    })).toMatchObject({ updated: 1 });
+    expect(asked).toEqual([oldIds]);
     expect(sourcesOf(1).length).toBe(2);
     expect(sourcesOf(1).some((source) => oldIds.includes(source.id))).toBe(false);
   });
@@ -124,6 +131,14 @@ describe("Studio items", () => {
     expect(STUDIO_KINDS.every((info) => STUDIO_SAVE_FORMATS[info.kind])).toBe(true);
   });
 
+  it.each(["brief", "explainer", "vertical"])("sends the required video options for %s", async (format) => {
+    const id = await api.generate(research, { tool: "generate_video_overview", sourceIds: ["src-1"], language: "en", options: { format } });
+    const request = server.state.notebooks["0"][0].artifacts.find((artifact) => artifact.id === id)!.request!;
+    expect(request.format).toBe(format);
+    if (format === "vertical") expect(request).not.toHaveProperty("visual_style");
+    else expect(request.visual_style).toBe("auto_select");
+  });
+
   it("saves a report once it is ready, not before", async () => {
     const job = await start("generate_report");
     expect(await tracker.check()).toBe(1);
@@ -153,6 +168,16 @@ describe("Studio items", () => {
     const second = await tracker.save(research, audio, "Audio");
     expect([first, second]).toEqual(["Audio/Deep dive.m4a", "Audio/Deep dive 2.m4a"]);
     expect([...vault.binaries.get(first)!]).toEqual([0, 1, 2, 3, 250, 251, 252]);
+  });
+
+  it("recognizes the listed audio and video overviews and exports them with the shorter tool names", async () => {
+    server.state.artifactChecksBeforeReady = 1;
+    const audio = await start("generate_audio_overview");
+    const video = await start("generate_video_overview");
+    await tracker.check();
+    expect(audio.path).toMatch(/\.m4a$/);
+    expect(video.path).toMatch(/\.mp4$/);
+    expect(vault.binaries.size).toBe(2);
   });
 
   it("marks an item that failed in Gemini Notebook", async () => {

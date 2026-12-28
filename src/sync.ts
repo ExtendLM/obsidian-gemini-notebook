@@ -17,6 +17,8 @@ export interface SentRecord {
   mtime: number;
   /** Further source ids, when Gemini Notebook split an uploaded file into several sources. */
   parts?: string[];
+  /** Digest of the text actually sent, so a save that only changes comments needs no replacement. */
+  textHash?: string;
 }
 
 /** notebook id → vault note path → what was sent. */
@@ -53,6 +55,10 @@ export interface SendOptions {
   kind?: SendKind;
   /** Send again even when the note did not change. */
   force?: boolean;
+  /** Called before any writes for a batch or a replacement. Keys are live source ids, values are their titles. */
+  confirmSend?: (replacements: ReadonlyMap<string, string>) => Promise<boolean>;
+  /** A question cannot continue if any attachment failed. */
+  stopOnFailure?: boolean;
   signal?: AbortSignal;
   onProgress?: (index: number, total: number, title: string) => void;
 }
@@ -78,7 +84,42 @@ interface Outcome {
   id: string;
   parts: string[];
   change: "added" | "updated" | "unchanged";
+  textHash?: string;
 }
+
+interface SourceText {
+  text: string;
+  textHash: string;
+}
+
+interface PlannedItem {
+  item: NoteItem;
+  existing?: SentRecord;
+  unchanged: boolean;
+  prepared?: SourceText;
+  replaceIds: string[];
+}
+
+const readSource = async (item: NoteItem): Promise<SourceText> => {
+  const text = noteToSourceText(item.path, await item.read());
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return { text, textHash: btoa(String.fromCharCode(...new Uint8Array(digest))) };
+};
+
+/** Check only the text of notes that might replace a source. Reuse that text after confirmation. */
+const planItem = async (item: NoteItem, known: SentRecord | undefined, live: ReadonlySet<string> | ReadonlyMap<string, string>, options: SendOptions): Promise<PlannedItem> => {
+  const existing = known && live.has(known.id) ? known : undefined;
+  const plan: PlannedItem = { item, existing, unchanged: false, replaceIds: [] };
+  if (!existing) return plan;
+  plan.unchanged = !options.force && existing.mtime >= item.mtime;
+  if (options.kind === "note" || plan.unchanged) return plan;
+  if (!item.file && existing.textHash && !options.force) {
+    plan.prepared = await readSource(item);
+    plan.unchanged = plan.prepared.textHash === existing.textHash;
+  }
+  if (!plan.unchanged) plan.replaceIds = [existing.id, ...(existing.parts ?? [])].filter((id) => live.has(id));
+  return plan;
+};
 
 const fileName = (title: string): string => (title.replace(/[/\\]/g, " ").slice(0, 200).trim() || "Note") + ".md";
 
@@ -99,54 +140,84 @@ export class NoteSync {
     const call: ToolCallOptions = { signal: options.signal };
     try {
       // What was removed in Gemini Notebook since it was sent counts as not sent.
-      const live = !items.some((item) => records[item.path])
-        ? new Set<string>()
-        : asNote
-          ? await this.api.noteIds(target)
-          : new Set((await this.api.sourceTitles(target)).keys());
-      for (const [index, item] of items.entries()) {
+      const hasRecords = items.some((item) => records[item.path]);
+      const titles = hasRecords && !asNote ? await this.api.sourceTitles(target) : new Map<string, string>();
+      const live = hasRecords && asNote ? await this.api.noteIds(target) : titles;
+      // Snapshot the exact sources the user is approving, including split uploads. A cancellation must
+      // also leave new files earlier in the batch untouched.
+      const replacements = new Map<string, string>();
+      const plan: PlannedItem[] = [];
+      for (const item of items) {
+        if (options.signal?.aborted) return report;
+        try {
+          const entry = await planItem(item, records[item.path], live, options);
+          for (const id of entry.replaceIds) replacements.set(id, titles.get(id) || item.title);
+          plan.push(entry);
+        } catch (error) {
+          report.failed.push({ title: item.title, error });
+          if (options.stopOnFailure) return report;
+        }
+      }
+      if (!plan.length || options.signal?.aborted) return report;
+      if (replacements.size > 0 || (items.length > 1 && options.confirmSend)) {
+        if (!(await options.confirmSend?.(replacements))) throw new McpError("cancelled", "Send cancelled");
+      }
+      for (const [index, entry] of plan.entries()) {
         if (options.signal?.aborted) break;
-        options.onProgress?.(index + 1, items.length, item.title);
-        const known = records[item.path];
-        const existing = known && live.has(known.id) ? known : undefined;
-        if (existing && !options.force && existing.mtime >= item.mtime) {
+        const { item, existing, unchanged } = entry;
+        options.onProgress?.(index + 1, plan.length, item.title);
+        if (existing && unchanged) {
+          if (existing.mtime < item.mtime) {
+            existing.mtime = item.mtime;
+            await this.persist();
+          }
           report.unchanged++;
           report.ids[item.path] = existing.id;
           continue;
         }
         try {
-          const outcome = asNote ? await this.putNote(target, existing, item, call) : await this.putSource(target, existing, item, call);
-          records[item.path] = outcome.parts.length > 0 ? { id: outcome.id, mtime: item.mtime, parts: outcome.parts } : { id: outcome.id, mtime: item.mtime };
+          const outcome = asNote ? await this.putNote(target, existing, item, call) : await this.putSource(target, entry, call);
+          const record: SentRecord = { id: outcome.id, mtime: item.mtime };
+          if (outcome.parts.length) record.parts = outcome.parts;
+          if (outcome.textHash) record.textHash = outcome.textHash;
+          records[item.path] = record;
           report.ids[item.path] = outcome.id;
           report[outcome.change]++;
           await this.persist();
         } catch (error) {
           if (stopsSending(error)) throw error;
           report.failed.push({ title: item.title, error });
+          if (options.stopOnFailure) break;
         }
       }
     } catch (error) {
-      if (!stopsSending(error)) throw error;
+      if (!stopsSending(error) || error.kind === "cancelled") throw error;
       report.stoppedBy = error;
     }
     return report;
   }
 
-  private async putSource(target: NotebookTarget, existing: SentRecord | undefined, item: NoteItem, call: ToolCallOptions): Promise<Outcome> {
+  private async putSource(target: NotebookTarget, entry: PlannedItem, call: ToolCallOptions): Promise<Outcome> {
+    const { item, existing, prepared, replaceIds } = entry;
     let id: string;
     let parts: string[] = [];
+    let textHash: string | undefined;
     if (item.file) {
       const added = await this.api.addFileSource(target, item.file.name, await item.file.read(), call);
       id = added.sourceId;
       parts = added.partIds;
     } else {
-      id = await this.addSource(target, item.title, noteToSourceText(item.path, await item.read()), call);
+      const source = prepared ?? (await readSource(item));
+      textHash = source.textHash;
+      id = await this.addSource(target, item.title, source.text, call);
     }
     // The answer can be the copy that is already there (the text did not really change): nothing to delete then.
-    if (existing?.id === id) return { id, parts: existing.parts ?? [], change: "unchanged" };
+    if (existing?.id === id) return { id, parts: existing.parts ?? [], change: "unchanged", textHash };
     // The old copy goes only after the new one is in, so a failure never loses the source.
-    for (const old of existing ? [existing.id, ...(existing.parts ?? [])] : []) await this.api.deleteSource(target, old).catch(() => undefined);
-    return { id, parts, change: existing ? "updated" : "added" };
+    for (const old of replaceIds) {
+      if (old !== id && !parts.includes(old)) await this.api.deleteSource(target, old).catch(() => undefined);
+    }
+    return { id, parts, change: existing ? "updated" : "added", textHash };
   }
 
   /** A note is updated in place, so it keeps its id and its place in the notebook. */
@@ -185,6 +256,7 @@ export class NoteSync {
     let body = text;
     for (let attempt = 0; attempt < REPEATED_ANSWER_RETRIES; attempt++) {
       const added = await this.api.addTextSource(target, title, body, call);
+      if (!added.sourceId) throw new McpError("protocol", "The tool returned no source");
       const givenBefore = recent[added.sourceId] !== undefined;
       recent[added.sourceId] = this.now();
       if (!givenBefore) return added.sourceId;

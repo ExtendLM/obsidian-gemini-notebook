@@ -169,10 +169,27 @@ try {
   assert.deepEqual(journal().map((source) => source.title), ["Alpha", "Beta"]);
   step("send several notes: asks first, skips the exported note");
 
-  const changed = await inObsidian(`
+  const cancelled = await inObsidian(`
     await app.vault.modify(note("Alpha"), (await app.vault.read(note("Alpha"))) + "\\nA new line.\\n");
     await sleep(300);
-  ` + sendCurrent);
+    const sending = plugin.sendFiles([note("Alpha")]);
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".extendlm-replacements")));
+    const text = modal.innerText;
+    [...modal.querySelectorAll("button")].find((b) => b.innerText === "Cancel").click();
+    await sending;
+    return text;
+  `);
+  assert.match(cancelled, /Replace a source in “Journal”/);
+  assert.match(cancelled, /Alpha/);
+  assert.ok(!journal().find((source) => source.title === "Alpha").content.includes("A new line."));
+  step("cancel a replacement without changing the notebook");
+
+  const changed = await inObsidian(`
+    clearNotices();
+    app.commands.executeCommandById("extendlm:send-current-note");
+    (await wait(() => q(".modal .mod-cta").find((b) => b.innerText === "Send and replace"))).click();
+    return await wait(() => notices().find((text) => /Alpha/.test(text)), 30000);
+  `);
   assert.match(changed, /^Updated “Alpha” in “Journal”/);
   assert.equal(journal().length, 2);
   assert.ok(journal().find((source) => source.title === "Alpha").content.endsWith("A new line."));
@@ -263,6 +280,43 @@ try {
   assert.deepEqual(panels.panes, [1, 1, 1], "more than one tab's content is shown at a time");
   step("sidebar: status, tabs, sources with a switch, a mind map made and saved");
 
+  const oldIds = journal().map((source) => source.id);
+  const attachments = await inObsidian(`
+    const files = [note("Alpha"), note("Beta")];
+    for (const file of files) await app.vault.append(file, "\\nChanged for chat.\\n");
+    await sleep(300);
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view;
+    const input = view.contentEl.querySelector(".extendlm-input");
+    view.contextFiles = files;
+    input.value = "Which files changed?";
+    const sending = view.ask();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".extendlm-replacements")));
+    const titles = [...modal.querySelectorAll("li")].map((li) => li.innerText);
+    [...modal.querySelectorAll("button")].find((b) => b.innerText === "Cancel").click();
+    await sending;
+    return { titles, draft: input.value, turns: view.contentEl.querySelectorAll(".extendlm-answer").length };
+  `);
+  assert.deepEqual(attachments, { titles: ["Alpha", "Beta"], draft: "Which files changed?", turns: 3 });
+  assert.deepEqual(journal().map((source) => source.id), oldIds);
+  assert.equal(server.state.questions.length, 3);
+  step("one confirmation for two chat attachments, cancellation preserves the draft and sends nothing");
+
+  const cleared = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const startNew = (choice) => {
+      view.querySelector('.extendlm-tabs-actions [aria-label="New chat"]').click();
+      q(".modal button").find((button) => button.innerText === choice).click();
+    };
+    startNew("Cancel");
+    await sleep(300);
+    const kept = view.querySelectorAll(".extendlm-answer").length;
+    startNew("Clear and start new");
+    await wait(() => view.querySelector(".extendlm-empty"));
+    return { kept, remaining: view.querySelectorAll(".extendlm-answer").length, saved: plugin.savedChat("nb-journal").turns.length };
+  `);
+  assert.deepEqual(cleared, { kept: 3, remaining: 0, saved: 0 });
+  step("New chat retains the conversation on cancel and clears it on confirmation");
+
   const settings = await inObsidian(`
     app.setting.open();
     app.setting.openTabById("extendlm");
@@ -282,6 +336,31 @@ try {
   assert.deepEqual(signedOut, { signedIn: false, secret: "" });
   assert.ok(Object.values(server.state.grants).every((grant) => grant.revoked), "sign-out did not revoke the grant");
   step("sign out revokes access and clears the stored session");
+
+  const reconnect = await inObsidian(`
+    window.__extendlmSignIn = plugin.signIn();
+    return await wait(() => q(".extendlm-sign-in-link")[0]?.value);
+  `);
+  assert.ok(reconnect?.startsWith(server.origin + "/oauth/authorize"));
+  await approve(reconnect);
+  assert.equal(await inObsidian(`
+    await window.__extendlmSignIn;
+    return await wait(() => plugin.status.connection === "connected" && q(".extendlm-tabs")[0].isShown());
+  `), true);
+  // Switching MCP off invalidates the grant. The status check must update the whole sidebar.
+  for (const grant of Object.values(server.state.grants)) grant.revoked = true;
+  const revoked = await inObsidian(`
+    await plugin.checkStatus();
+    return {
+      signedIn: plugin.session.isSignedIn(),
+      visible: [".extendlm-chat-header", ".extendlm-tabs", ".extendlm-feed", ".extendlm-status .mod-cta"].map((sel) => q(sel)[0].isShown()),
+      message: q(".extendlm-status")[0].innerText,
+    };
+  `);
+  assert.equal(revoked.signedIn, false);
+  assert.deepEqual(revoked.visible, [false, false, false, true]);
+  assert.match(revoked.message, /MCP is enabled/);
+  step("revoked access hides notebook content and shows how to sign in again");
 } catch (error) {
   failed = true;
   console.error("FAILED: " + (error && error.stack ? error.stack : error));

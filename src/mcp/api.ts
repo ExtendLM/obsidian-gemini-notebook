@@ -278,7 +278,8 @@ export class ExtendLMApi {
     return items.map((item) => ({
       id: text(item.id),
       title: text(item.title),
-      kind: text(item.kind),
+      // The list calls these overviews. Studio and the export tool use the shorter names.
+      kind: item.kind === "audio_overview" ? "audio" : item.kind === "video_overview" ? "video" : text(item.kind),
       lifecycle: (LIFECYCLES.includes(text(item.lifecycle)) ? text(item.lifecycle) : "unknown") as ArtifactLifecycle,
     }));
   }
@@ -286,6 +287,8 @@ export class ExtendLMApi {
   /** Starts a Studio item and returns its id; Gemini Notebook finishes it later. */
   async generate(target: NotebookTarget, request: GenerateRequest, options?: ToolCallOptions): Promise<string> {
     const args: Record<string, unknown> = { ...this.targetArguments(target), source_ids: request.sourceIds, language: request.language, ...request.options, idempotency_key: this.newKey() };
+    // The service requires a style for brief and explainer videos and forbids it for vertical ones.
+    if (request.tool === "generate_video_overview" && args.format !== "vertical") args.visual_style ??= "auto_select";
     if (request.prompt?.trim()) args.prompt = request.prompt.trim();
     const data = taskData(await this.client.callTool(request.tool, args, options));
     const id = text(data.artifact_id);

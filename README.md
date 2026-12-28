@@ -31,8 +31,8 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   becomes one source.
   - Besides notes: PDF, EPUB, Word (`.docx`), text and CSV files, images, and audio or video recordings.
     PowerPoint files are not accepted.
-  - What you send again is skipped when it has not changed, and replaces its source when it has. Nothing is
-    duplicated.
+  - Unchanged files are skipped. If a file has changed, the plugin lists the sources it will replace and asks
+    once before sending. It deletes each old source only after the new one uploads. Canceling stops the whole send.
   - `[[links]]` and `![[embeds]]` are sent as their text, and `%% comments %%` are left out.
   - Notes longer than 100,000 characters are uploaded as Markdown files.
   - Notes that ExtendLM's own "Export to Obsidian" wrote into the vault are not sent back (you can turn this off).
@@ -46,8 +46,8 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
   note or copy it.
   - Optionally include the note you have open, and add other vault files with **@ File** or by typing `@`: they
-    are added to the notebook (or replaced there if they changed) before the question is asked. Including the open
-    note is off by default.
+    are added to the notebook before the question is asked. The same confirmation applies to replacements.
+    Canceling keeps your question in the input box. Including the open note is off by default.
   - The chat stays in the sidebar after a restart (you can turn this off).
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
@@ -120,7 +120,8 @@ Files and folders in the file explorer, and selected text in the editor, have th
   the browser's answer, and stops as soon as it arrives or you cancel.
 - **What is stored.** The sign-in tokens are kept in Obsidian's secret storage, not in your vault's files. The
   plugin's `data.json` holds the chosen notebook, your options, which file became which source or note (so a
-  changed one can replace it), the sources you switched off, and the Studio items you started. With "Keep the
+  changed one can replace it), a hash of the text of notes sent as sources to detect unchanged text, the
+  sources you switched off, and the Studio items you started. With "Keep the
   chat between sessions" on, it also holds your recent questions and answers as plain text; "New chat" clears
   them, and so does turning the option off.
 - **Files outside the vault.** None are read or written.

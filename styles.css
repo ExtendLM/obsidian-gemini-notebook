@@ -16,6 +16,12 @@
   margin-left: var(--size-4-2);
 }
 
+.extendlm-replacements {
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .extendlm-chat {
   display: flex;
   flex-direction: column;
@@ -141,6 +147,8 @@
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
+.extendlm-chat.is-signed-out .extendlm-chat-header,
+.extendlm-chat.is-signed-out .extendlm-pane,
 .extendlm-tabs.is-hidden,
 .extendlm-pane.is-hidden {
   display: none;

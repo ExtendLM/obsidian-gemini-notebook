@@ -5,6 +5,7 @@ import { t } from "../i18n";
 interface ConfirmOptions {
   title: string;
   text: string;
+  items?: string[];
   confirmLabel: string;
 }
 
@@ -22,6 +23,10 @@ class ConfirmModal extends Modal {
   override onOpen(): void {
     this.setTitle(this.options.title);
     this.contentEl.createEl("p", { text: this.options.text });
+    if (this.options.items?.length) {
+      const list = this.contentEl.createEl("ul", { cls: "extendlm-replacements" });
+      for (const title of this.options.items) list.createEl("li", { text: title });
+    }
     new Setting(this.contentEl)
       .addButton((button) =>
         button

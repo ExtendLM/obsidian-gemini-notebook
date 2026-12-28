@@ -1,6 +1,6 @@
 // Sending notes against the fake server: new, unchanged, changed, removed remotely, long, and stopping early.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { normalizeMath } from "../src/mathText";
 import type { NotebookTarget } from "../src/mcp/api";
@@ -19,6 +19,7 @@ let sync: NoteSync;
 
 const note = (path: string, content: string, mtime: number): NoteItem => ({ path, title: path.replace(/\.md$/, "").split("/").pop()!, mtime, read: async () => content });
 const sources = (): { id: string; title: string; content?: string; file?: boolean }[] => server.state.notebooks["0"][1].sources;
+const approve = { confirmSend: async () => true };
 
 beforeEach(async () => {
   server = await startFakeServer();
@@ -43,7 +44,8 @@ describe("sending notes", () => {
     expect(report).toMatchObject({ added: 2, updated: 0, unchanged: 0, failed: [] });
     expect(progress).toEqual(["1/2 One", "2/2 Two"]);
     expect(sources().map((source) => [source.title, source.content])).toEqual([["One", "First link"], ["Two", "Second"]]);
-    expect(sent["nb-journal"]["a/One.md"]).toEqual({ id: sources()[0].id, mtime: 100 });
+    expect(sent["nb-journal"]["a/One.md"]).toMatchObject({ id: sources()[0].id, mtime: 100 });
+    expect(sent["nb-journal"]["a/One.md"].textHash).toBeTypeOf("string");
     expect(saves).toBe(2);
   });
 
@@ -60,11 +62,59 @@ describe("sending notes", () => {
   it("replaces the source of a changed note", async () => {
     await sync.send(journal, [note("One.md", "First", 100)]);
     const oldId = sources()[0].id;
-    const report = await sync.send(journal, [note("One.md", "First, edited", 200)]);
+    const confirmSend = vi.fn(async () => true);
+    const report = await sync.send(journal, [note("One.md", "First, edited", 200)], { confirmSend });
+    expect(confirmSend).toHaveBeenCalledExactlyOnceWith(new Map([[oldId, "One"]]));
     expect(report).toMatchObject({ added: 0, updated: 1, unchanged: 0 });
     expect(sources().map((source) => source.content)).toEqual(["First, edited"]);
     expect(sources()[0].id).not.toBe(oldId);
     expect(sent["nb-journal"]["One.md"].mtime).toBe(200);
+  });
+
+  it("asks once about live replacements and cancels the entire mixed batch before any writes", async () => {
+    const before = ["First", "Second", "Same", "Removed"].map((name) => note(name + ".md", name, 1));
+    await sync.send(journal, before);
+    sources().pop();
+    const original = structuredClone(sources());
+    const records = structuredClone(sent);
+    const files = [note("New.md", "new", 2), ...before.map((item, i) => i === 2 ? item : note(item.path, item.title + " edited", 2))];
+    const confirmSend = vi.fn(async () => false);
+    await expect(sync.send(journal, files, { confirmSend })).rejects.toMatchObject({ kind: "cancelled" });
+    expect(confirmSend).toHaveBeenCalledExactlyOnceWith(new Map(original.slice(0, 2).map((source) => [source.id, source.title])));
+    expect(sources()).toEqual(original);
+    expect(sent).toEqual(records);
+    expect(saves).toBe(4);
+    await expect(sync.send(journal, files, approve)).resolves.toMatchObject({ added: 2, updated: 2, unchanged: 1 });
+  });
+
+  it("never replaces a live source without approval, including records from earlier versions", async () => {
+    await sync.send(journal, [note("Old.md", "original", 1)]);
+    delete sent["nb-journal"]["Old.md"].textHash;
+    await expect(sync.send(journal, [note("Old.md", "changed", 2)])).rejects.toMatchObject({ kind: "cancelled" });
+    expect(sources().map((source) => source.content)).toEqual(["original"]);
+  });
+
+  it("skips the prompt for a new file, a removed source, or a change only to a hidden comment", async () => {
+    const confirmSend = vi.fn(async () => false);
+    const send = (mtime: number) => sync.send(journal, [note("One.md", "First %% " + mtime + " %%", mtime)], { confirmSend });
+    expect((await send(1)).added).toBe(1);
+    expect((await send(2)).unchanged).toBe(1);
+    sources().length = 0;
+    expect((await send(3)).added).toBe(1);
+    expect(confirmSend).not.toHaveBeenCalled();
+  });
+
+  it("preserves the existing source if the replacement cannot be uploaded", async () => {
+    await sync.send(journal, [note("One.md", "original", 1)]);
+    const report = await sync.send(journal, [note("One.md", "changed", 2)], {
+      confirmSend: async () => {
+        server.state.extensionConnected = false;
+        return true;
+      },
+    });
+    expect(report.stoppedBy?.detail.code).toBe("extension_disconnected");
+    expect(sources().map((source) => source.content)).toEqual(["original"]);
+    expect(sent["nb-journal"]["One.md"].mtime).toBe(1);
   });
 
   // The extension answers a repeated title and text from memory for a while; the fake server does the same.
@@ -85,13 +135,13 @@ describe("sending notes", () => {
     const report = await sync.send(journal, [note("One.md", "First", 200)]);
     expect(report).toMatchObject({ added: 0, updated: 0, unchanged: 1 });
     expect(sources().map((source) => source.id)).toEqual([id]);
-    expect(sent["nb-journal"]["One.md"]).toEqual({ id: id, mtime: 200 });
+    expect(sent["nb-journal"]["One.md"]).toMatchObject({ id, mtime: 200 });
   });
 
   it("gives a note that was changed back a real source", async () => {
     await sync.send(journal, [note("One.md", "First", 100)]);
-    await sync.send(journal, [note("One.md", "Second", 200)]);
-    const report = await sync.send(journal, [note("One.md", "First", 300)]);
+    await sync.send(journal, [note("One.md", "Second", 200)], approve);
+    const report = await sync.send(journal, [note("One.md", "First", 300)], approve);
     expect(report).toMatchObject({ added: 0, updated: 1, unchanged: 0, failed: [] });
     expect(sources().map((source) => source.content?.trim())).toEqual(["First"]);
     expect(sent["nb-journal"]["One.md"].id).toBe(sources()[0].id);
@@ -100,7 +150,7 @@ describe("sending notes", () => {
   it("does not delete the source on a forced resend of the same text", async () => {
     await sync.send(journal, [note("One.md", "First", 100)]);
     const id = sources()[0].id;
-    const report = await sync.send(journal, [note("One.md", "First", 100)], { force: true });
+    const report = await sync.send(journal, [note("One.md", "First", 100)], { ...approve, force: true });
     expect(report).toMatchObject({ added: 0, updated: 0, unchanged: 1 });
     expect(sources().map((source) => source.id)).toEqual([id]);
   });

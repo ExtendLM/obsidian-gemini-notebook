@@ -186,7 +186,7 @@ export const startFakeServer = async (port = 0) => {
         : name === "list_notebook_notes"
           ? (notebook(args)?.notes || []).map((item) => ({ id: item.id, notebook_id: args.notebook_id, title: item.title }))
           : name === "list_notebook_artifacts"
-            ? (notebook(args)?.artifacts || []).map((item) => ({ id: item.id, title: item.title, type_code: 1, kind: item.kind, lifecycle: item.lifecycle, is_generating: item.lifecycle === "generating", is_ready: item.lifecycle === "ready", source_ids: [] }))
+            ? (notebook(args)?.artifacts || []).map((item) => ({ id: item.id, title: item.title, type_code: 1, kind: ["audio", "video"].includes(item.kind) ? item.kind + "_overview" : item.kind, lifecycle: item.lifecycle, is_generating: item.lifecycle === "generating", is_ready: item.lifecycle === "ready", source_ids: [] }))
             // Like Gemini Notebook, the source list also holds the notebook's notes.
             : [...(notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "source" })), ...(notebook(args)?.notes || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "note" }))];
       if (name !== "list_notebooks" && !notebook(args)) return toolError("notebook_not_found");

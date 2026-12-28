@@ -30,6 +30,7 @@ type SidebarTab = "sources" | "chat" | "studio";
 
 interface Turn {
   question: string;
+  questionEl: HTMLElement;
   bodyEl: HTMLElement;
   statusEl: HTMLElement | null;
 }
@@ -127,7 +128,7 @@ export class ChatView extends ItemView {
     // The status line follows the browser: asking the server about it is free of charge.
     this.registerInterval(
       window.setInterval(() => {
-        if (this.contentEl.isShown() && this.plugin.session.isSignedIn() && !this.abort) void this.plugin.checkStatus();
+        if (this.contentEl.isShown() && this.plugin.session.isSignedIn()) void this.plugin.checkStatus();
       }, STATUS_CHECK_MS),
     );
     this.refresh();
@@ -140,7 +141,9 @@ export class ChatView extends ItemView {
 
   /** Brings the sidebar up to date; called when the plugin's state changes. */
   refresh(scope?: RefreshScope): void {
-    const notebook = this.plugin.settings.notebook;
+    const signedIn = this.plugin.session.isSignedIn();
+    this.contentEl.toggleClass("is-signed-out", !signedIn);
+    const notebook = signedIn ? this.plugin.settings.notebook : undefined;
     if (notebook?.id !== this.shownNotebookId) {
       this.shownNotebookId = notebook?.id;
       this.restoreChat();
@@ -149,7 +152,7 @@ export class ChatView extends ItemView {
     // Without a notebook the button already says "Choose notebook".
     this.notebookCaptionEl?.toggleClass("is-hidden", !notebook);
     this.renderStatus();
-    // Sources and Studio belong to a notebook: signed out, or without one, there is only the chat.
+    // Without a notebook the chat is the default tab.
     if (!this.hasNotebook()) this.tab = "chat";
     this.sourcesPanel?.refresh(scope === "sources");
     this.studioPanel?.refresh(scope === "studio");
@@ -249,7 +252,7 @@ export class ChatView extends ItemView {
     this.conversation = null;
     this.turnCount = 0;
     this.renderEmpty();
-    const notebookId = this.plugin.settings.notebook?.id;
+    const notebookId = this.shownNotebookId;
     if (notebookId === undefined || !this.feedEl) return;
     const saved = this.plugin.savedChat(notebookId);
     if (saved.turns.length === 0) return;
@@ -272,11 +275,11 @@ export class ChatView extends ItemView {
     if (!feed) throw new Error("The sidebar is not open");
     if (this.turnCount === 0) feed.empty();
     this.turnCount++;
-    feed.createDiv({ cls: "extendlm-bubble extendlm-question", text: question });
+    const questionEl = feed.createDiv({ cls: "extendlm-bubble extendlm-question", text: question });
     const bodyEl = feed.createDiv({ cls: "extendlm-bubble extendlm-answer is-pending" });
     const statusEl = bodyEl.createDiv({ cls: "extendlm-muted", text: t("chat_thinking") });
     feed.scrollTop = feed.scrollHeight;
-    return { question, bodyEl, statusEl };
+    return { question, questionEl, bodyEl, statusEl };
   }
 
   private async renderAnswer(body: HTMLElement, turn: SavedTurn): Promise<void> {
@@ -312,7 +315,6 @@ export class ChatView extends ItemView {
     body.createDiv({ cls: "extendlm-problem", text: describeError(error) });
     const help = errorHelp(error);
     if (help) body.createDiv({ cls: "extendlm-muted", text: help });
-    if (isMcpError(error) && error.kind === "cancelled") return;
     const retry = body.createDiv({ cls: "extendlm-answer-actions" }).createEl("button", { text: t("chat_retry") });
     retry.addEventListener("click", () => {
       if (this.abort || !this.inputEl) return;
@@ -423,9 +425,17 @@ export class ChatView extends ItemView {
       await this.renderAnswer(turn.bodyEl, saved);
       await this.plugin.rememberTurn(result.notebookId, result.answer.conversationId, saved);
     } catch (error) {
-      this.renderProblem(turn, error);
-      // A cancelled question goes back into the box.
-      if (isMcpError(error) && error.kind === "cancelled" && !input.value) input.value = question;
+      if (isMcpError(error) && error.kind === "cancelled") {
+        // Restore a draft only in the conversation that started it. New chat and notebook switches
+        // already removed the turn.
+        if (this.feedEl && turn.bodyEl.parentElement === this.feedEl) {
+          turn.questionEl.remove();
+          turn.bodyEl.remove();
+          this.turnCount--;
+          if (!this.turnCount) this.renderEmpty();
+          if (!input.value) input.value = question;
+        }
+      } else this.renderProblem(turn, error);
     } finally {
       this.abort = null;
       this.plugin.setActivity(null);
