@@ -5,7 +5,7 @@
 import { NOTE_MAX_CHARS, TEXT_SOURCE_MAX_CHARS, type ExtendLMApi, type NotebookTarget } from "./mcp/api";
 import type { ToolCallOptions } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
-import { noteToSourceText } from "./noteText";
+import { noteToNotebookText, noteToSourceText } from "./noteText";
 
 /** What a vault note is sent as: a source the notebook answers from, or a note in its notes list. */
 export type SendKind = "source" | "note";
@@ -19,10 +19,24 @@ export interface SentRecord {
   parts?: string[];
   /** Digest of the text actually sent, so a save that only changes comments needs no replacement. */
   textHash?: string;
+  /** Native notebook notes also remember the original Markdown, including private comments and links. */
+  localHash?: string;
+  /** First source id for this link, retained across source replacements for saved chat citations. */
+  citationId?: string;
 }
 
 /** notebook id → vault note path → what was sent. */
 export type SentMap = Record<string, Record<string, SentRecord>>;
+
+/** Source titles are not unique. A citation may point to any part of a split upload or to a native note. */
+export const linkedPath = (records: SentMap, notebookId: string, id: string): string | undefined =>
+  Object.entries(records[notebookId] ?? {}).find(([, record]) => record.id === id || record.citationId === id || record.parts?.includes(id))?.[0];
+
+export const citationId = (sources: SentMap, notebookId: string, id: string): string => {
+  const path = linkedPath(sources, notebookId, id);
+  const record = path ? sources[notebookId][path] : undefined;
+  return record?.citationId ?? record?.id ?? id;
+};
 
 /** notebook id → source id → when an add last returned it (Unix milliseconds). */
 export type RecentMap = Record<string, Record<string, number>>;
@@ -85,6 +99,7 @@ interface Outcome {
   parts: string[];
   change: "added" | "updated" | "unchanged";
   textHash?: string;
+  localHash?: string;
 }
 
 interface SourceText {
@@ -100,10 +115,14 @@ interface PlannedItem {
   replaceIds: string[];
 }
 
+export const textDigest = async (text: string): Promise<string> => {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+};
+
 const readSource = async (item: NoteItem): Promise<SourceText> => {
   const text = noteToSourceText(item.path, await item.read());
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return { text, textHash: btoa(String.fromCharCode(...new Uint8Array(digest))) };
+  return { text, textHash: await textDigest(text) };
 };
 
 /** Check only the text of notes that might replace a source. Reuse that text after confirmation. */
@@ -178,8 +197,10 @@ export class NoteSync {
         try {
           const outcome = asNote ? await this.putNote(target, existing, item, call) : await this.putSource(target, entry, call);
           const record: SentRecord = { id: outcome.id, mtime: item.mtime };
+          if (!asNote && existing) record.citationId = existing.citationId ?? existing.id;
           if (outcome.parts.length) record.parts = outcome.parts;
           if (outcome.textHash) record.textHash = outcome.textHash;
+          if (outcome.localHash) record.localHash = outcome.localHash;
           records[item.path] = record;
           report.ids[item.path] = outcome.id;
           report[outcome.change]++;
@@ -224,17 +245,25 @@ export class NoteSync {
   private async putNote(target: NotebookTarget, existing: SentRecord | undefined, item: NoteItem, call: ToolCallOptions): Promise<Outcome> {
     // Only text can be a note; a PDF or a picture has to go in as a source.
     if (item.file) throw new McpError("tool", "note_needs_text", { code: "note_needs_text" });
-    const text = noteToSourceText(item.path, await item.read());
+    const local = await item.read();
+    const text = noteToNotebookText(local);
     if (text.length > NOTE_MAX_CHARS) throw new McpError("tool", "note_too_long", { code: "note_too_long" });
+    const hashes = { localHash: await textDigest(local), textHash: await textDigest(text) };
     if (existing) {
       try {
-        return { id: await this.api.updateNote(target, existing.id, item.title, text), parts: [], change: "updated" };
+        const remote = await this.api.note(target, existing.id);
+        if (remote.content === text || remote.content === local) {
+          return { id: existing.id, parts: [], change: "unchanged", ...hashes, textHash: await textDigest(remote.content) };
+        }
+        // The one-way command must not silently overwrite an edit made in the browser.
+        if (existing.textHash !== await textDigest(remote.content)) throw new McpError("tool", "note_conflict", { code: "note_conflict" });
+        return { id: await this.api.updateNote(target, existing.id, remote.title || item.title, text), parts: [], change: "updated", ...hashes };
       } catch (error) {
         // Deleted in the notebook a moment ago: add it anew.
         if (!hasCode(error, "note_not_found")) throw error;
       }
     }
-    return { id: await this.api.createNote(target, item.title, text, call), parts: [], change: "added" };
+    return { id: await this.api.createNote(target, item.title, text, call), parts: [], change: "added", ...hashes };
   }
 
   /**

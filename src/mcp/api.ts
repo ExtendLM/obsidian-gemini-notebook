@@ -34,6 +34,12 @@ export interface NotebookSource {
   ready: boolean;
 }
 
+export interface NotebookNote {
+  id: string;
+  title: string;
+  content: string;
+}
+
 export interface AddedSource {
   sourceId: string;
   /** More ids when Gemini Notebook split the file into several sources. */
@@ -227,10 +233,33 @@ export class ExtendLMApi {
     await this.client.callTool("delete_source", { ...this.targetArguments(target), source_id: sourceId });
   }
 
-  /** The ids of the notes in a notebook's notes list. */
-  async noteIds(target: NotebookTarget): Promise<Set<string>> {
+  async notes(target: NotebookTarget): Promise<Pick<NotebookNote, "id" | "title">[]> {
     const items = await this.pages("list_notebook_notes", this.targetArguments(target));
-    return new Set(items.map((item) => text(item.id)));
+    return items.map((item) => ({ id: text(item.id), title: text(item.title) })).filter((note) => note.id);
+  }
+
+  async noteIds(target: NotebookTarget): Promise<Set<string>> {
+    return new Set((await this.notes(target)).map((item) => item.id));
+  }
+
+  /** The cursor is on the item. Never write a partial snapshot to the vault. */
+  async note(target: NotebookTarget, id: string): Promise<NotebookNote> {
+    const args = { ...this.targetArguments(target), note_id: id, max_content_bytes: 524288 };
+    const cursors = new Set<string>();
+    let cursor = "";
+    let content = "";
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { item } = await this.client.callTool("get_notebook_note", cursor ? { ...args, cursor } : args);
+      if (!isRecord(item) || item.id !== id || item.notebook_id !== target.notebookId || typeof item.content !== "string" || typeof item.title !== "string") {
+        throw new McpError("protocol", "Invalid notebook note");
+      }
+      content += item.content;
+      cursor = text(item.next_cursor);
+      if (!cursor) return { id, title: item.title, content };
+      if (cursors.has(cursor)) break;
+      cursors.add(cursor);
+    }
+    throw new McpError("protocol", "Incomplete notebook note");
   }
 
   /** Adds a note to the notebook's notes list and returns its id. */
@@ -272,6 +301,13 @@ export class ExtendLMApi {
   }
 
   // Studio
+
+  /** The dedicated list includes older maps, even when only stored as notes. */
+  async mindMaps(target: NotebookTarget): Promise<{ id: string; title: string }[]> {
+    const items = await this.pages("list_notebook_mind_maps", this.targetArguments(target));
+    return items.filter((item) => item.storage === "note" || item.is_ready === true || item.lifecycle === "ready")
+      .map((item) => ({ id: text(item.id), title: text(item.title) })).filter((map) => map.id);
+  }
 
   async artifacts(target: NotebookTarget): Promise<Artifact[]> {
     const items = await this.pages("list_notebook_artifacts", this.targetArguments(target));

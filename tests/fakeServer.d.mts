@@ -8,6 +8,7 @@ export interface FakeServer {
     accessLifetimeSeconds: number;
     pollsBeforeDone: number;
     pageSize: number;
+    notePageSize?: number;
     notebooks: Record<string, { id: string; title: string; emoji: string; sources: { id: string; title: string; content?: string; file?: boolean }[]; notes: { id: string; title: string; content: string }[]; artifacts: { id: string; title: string; kind: string; lifecycle: string; request?: Record<string, unknown> }[] }[]>;
     documentParts: number;
     artifactChecksBeforeReady: number;

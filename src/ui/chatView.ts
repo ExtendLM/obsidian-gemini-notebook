@@ -12,6 +12,8 @@ import { normalizeMath } from "../mathText";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
 import { notebookLabel, type SavedTurn } from "../settings";
+import { citationId, linkedPath } from "../sync";
+import { linkCitationMarkers, openCitation } from "./citations";
 import { confirm } from "./confirmModal";
 import { pickVaultFile } from "./fileSuggest";
 import { SourcesPanel } from "./sourcesPanel";
@@ -283,17 +285,36 @@ export class ChatView extends ItemView {
   }
 
   private async renderAnswer(body: HTMLElement, turn: SavedTurn): Promise<void> {
+    const notebookId = this.shownNotebookId;
     body.empty();
     body.removeClass("is-pending");
-    await MarkdownRenderer.render(this.app, turn.answer, body.createDiv({ cls: "extendlm-answer-text markdown-rendered" }), "", this);
+    const answer = body.createDiv({ cls: "extendlm-answer-text markdown-rendered" });
+    await MarkdownRenderer.render(this.app, turn.answer, answer, "", this);
+    const refs = new Map<number, { files: TFile[]; quote: string }>();
     if (turn.citations.length > 0) {
       const details = body.createEl("details", { cls: "extendlm-citations" });
       details.createEl("summary", { text: tCount("chat_sources", turn.citations.length) });
       for (const citation of turn.citations) {
         const row = details.createDiv({ cls: "extendlm-citation" });
-        row.createEl("strong", { text: "[" + citation.number + "] " + citation.title });
+        const files = new Set<TFile>();
+        const { sent, sentNotes } = this.plugin.settings;
+        for (const id of citation.sourceIds ?? []) {
+          if (!notebookId) continue;
+          const path = linkedPath(sent, notebookId, id) ?? linkedPath(sentNotes, notebookId, id);
+          const file = path && this.app.vault.getFileByPath(path);
+          if (file) files.add(file);
+        }
+        if (files.size) {
+          refs.set(citation.number, { files: [...files], quote: citation.quote });
+          row.createEl("strong", { text: "[" + citation.number + "] " });
+          for (const file of files) {
+            const link = row.createEl("button", { cls: "extendlm-cite-link", text: file.basename, attr: { "aria-label": file.path } });
+            link.addEventListener("click", () => void openCitation(this.app, file, citation.quote).catch((error: unknown) => this.plugin.report(error)));
+          }
+        } else row.createEl("strong", { text: "[" + citation.number + "] " + citation.title });
         if (citation.quote) row.createSpan({ text: " " + citation.quote });
       }
+      linkCitationMarkers(answer, refs, (file, quote) => void openCitation(this.app, file, quote).catch((error: unknown) => this.plugin.report(error)));
     }
     const lines = [...new Map(turn.citations.filter((citation) => citation.title).map((citation) => [citation.number, "[" + citation.number + "] " + citation.title])).values()];
     const full = lines.length ? turn.answer + "\n\n" + lines.join("\n") : turn.answer;
@@ -303,7 +324,14 @@ export class ChatView extends ItemView {
       void navigator.clipboard.writeText(full).then(() => new Notice(t("common_copied")));
     });
     const insert = actions.createEl("button", { text: t("chat_insert") });
-    insert.addEventListener("click", () => void this.insertIntoNote(full));
+    insert.addEventListener("click", () => {
+      const from = this.activeNote()?.path ?? "";
+      const sources = turn.citations.map((citation) => {
+        const links = refs.get(citation.number)?.files.map((file) => this.app.fileManager.generateMarkdownLink(file, from).replace(/^!/, ""));
+        return "[" + citation.number + "] " + (links?.join(", ") || citation.title);
+      });
+      void this.insertIntoNote(sources.length ? turn.answer + "\n\n" + sources.join("\n") : turn.answer);
+    });
   }
 
   /** What went wrong, what to do, and a way to ask again. */
@@ -417,6 +445,7 @@ export class ChatView extends ItemView {
             const quote = citation.text?.trim() ?? "";
             return {
               number: citation.number,
+              sourceIds: citation.sourceIds.map((id) => citationId(this.plugin.settings.sent, result.notebookId, id)),
               title: citation.sourceIds.map((id) => titles.get(id)).find((name) => !!name) ?? "",
               quote: quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote,
             };

@@ -10,6 +10,8 @@ interface Explanation {
 }
 
 const TOOL_EXPLANATIONS: Record<string, Explanation> = {
+  note_conflict: { message: "note_conflict" },
+  note_stale: { message: "note_stale" },
   extension_disconnected: { message: "error_extension_disconnected", help: "help_extension" },
   bridge_unavailable: { message: "error_extension_disconnected", help: "help_extension" },
   tools_unavailable: { message: "error_extension_update_required", help: "help_update_extension" },

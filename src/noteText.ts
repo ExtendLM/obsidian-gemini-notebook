@@ -52,9 +52,11 @@ const convertOutsideCode = (text: string): string => {
     .join("\n");
 };
 
-/** The source text for a note; never empty (Gemini Notebook refuses empty text). */
-export const noteToSourceText = (path: string, content: string): string => {
+/** Native notes may be empty. Removing all the text should clear a linked note. */
+export const noteToNotebookText = (content: string): string => {
   const withoutComments = content.replace(/%%[\s\S]*?%%/g, "");
-  const text = convertOutsideCode(withoutComments).replace(/\n{3,}/g, "\n\n").trim();
-  return text || fileTitle(path);
+  return convertOutsideCode(withoutComments).replace(/\n{3,}/g, "\n\n").trim();
 };
+
+/** Text sources must have content. */
+export const noteToSourceText = (path: string, content: string): string => noteToNotebookText(content) || fileTitle(path);

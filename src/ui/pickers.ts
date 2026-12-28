@@ -89,3 +89,17 @@ export const pickAccount = (app: App, accounts: Account[]): Promise<Account | nu
 
 export const pickNotebook = (app: App, notebooks: Notebook[]): Promise<Notebook | null> =>
   new Promise((resolve) => new NotebookModal(app, notebooks, resolve).open());
+
+type MapChoice = { id: string; title: string };
+
+export const pickMindMap = (app: App, maps: MapChoice[]): Promise<MapChoice | null> =>
+  new Promise((resolve) => {
+    const picker = new class extends FuzzySuggestModal<MapChoice> {
+      getItems(): MapChoice[] { return maps; }
+      getItemText(map: MapChoice): string { return map.title || t("notebook_untitled"); }
+      onChooseItem(map: MapChoice): void { resolve(map); }
+      override onClose(): void { window.setTimeout(() => resolve(null), 0); }
+    }(app);
+    picker.setPlaceholder(t("canvas_save"));
+    picker.open();
+  });

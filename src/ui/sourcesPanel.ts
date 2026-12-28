@@ -65,6 +65,12 @@ export class SourcesPanel {
     labelled("paperclip", t("sources_add_file"), t("sources_pick_file"), () => {
       void pickVaultFile(this.plugin.app, t("sources_pick_file"), isSendable).then((file) => (file ? this.plugin.sendFiles([file], "source") : undefined));
     });
+    for (const action of ["import", "sync"] as const) {
+      const label = t(action === "import" ? "notes_import" : "notes_sync");
+      const button = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+      setIcon(button, action === "import" ? "download" : "arrow-left-right");
+      button.addEventListener("click", () => void this.plugin.manageNotes(action));
+    }
     const reload = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("common_refresh") } });
     setIcon(reload, "refresh-cw");
     reload.addEventListener("click", () => void this.load(true));

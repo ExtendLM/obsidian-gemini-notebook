@@ -56,3 +56,63 @@ export const mindMapToMarkdown = (root: MindMapNode): string => {
   parts.push(...outline, "");
   return parts.join("\n");
 };
+
+interface CanvasCard {
+  id: string;
+  type: "text";
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+}
+
+interface CanvasEdge {
+  id: string;
+  fromNode: string;
+  fromSide: "right";
+  toNode: string;
+  toSide: "left";
+  color: string;
+}
+
+interface BranchSize {
+  height: number;
+  span: number;
+  children: BranchSize[];
+}
+
+/** Reserve a vertical band for each subtree, then center the parent over its children.
+ * Each branch gets a Canvas palette color shared by its editable cards and connections. */
+export const mindMapToCanvas = (root: MindMapNode): { nodes: CanvasCard[]; edges: CanvasEdge[] } => {
+  const nodes: CanvasCard[] = [];
+  const edges: CanvasEdge[] = [];
+  const gap = 36;
+  let next = 0;
+  const newId = (): string => (++next).toString(16).padStart(16, "0");
+
+  const measure = (node: MindMapNode): BranchSize => {
+    const lines = node.name.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.replace(/[^\x20-\x7e]/g, "aa").length / 27)), 0);
+    const height = 48 + lines * 26;
+    const children = (node.children ?? []).map(measure);
+    const span = Math.max(height, children.reduce((total, child) => total + child.span + gap, -gap));
+    return { height, span, children };
+  };
+  const place = (node: MindMapNode, size: BranchSize, depth: number, middle: number, color?: string): string => {
+    const id = newId();
+    nodes.push({ id, type: "text", text: node.name, x: depth * 410, y: Math.round(middle - size.height / 2), width: 300, height: size.height, color });
+    const total = size.children.reduce((sum, child) => sum + child.span + gap, -gap);
+    let top = middle - total / 2;
+    for (const [index, child] of (node.children ?? []).entries()) {
+      const band = size.children[index];
+      const branch = color ?? String(1 + index % 6);
+      const childId = place(child, band, depth + 1, top + band.span / 2, branch);
+      edges.push({ id: newId(), fromNode: id, fromSide: "right", toNode: childId, toSide: "left", color: branch });
+      top += band.span + gap;
+    }
+    return id;
+  };
+  place(root, measure(root), 0, 0);
+  return { nodes, edges };
+};

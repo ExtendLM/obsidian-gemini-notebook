@@ -71,6 +71,14 @@ const PRELUDE = `
   const q = (sel) => docs().flatMap((d) => [...d.querySelectorAll(sel)]);
   const notices = () => q(".notice").map((n) => n.innerText);
   const clearNotices = () => q(".notice").forEach((n) => n.remove());
+  const askInChat = async (view, text, count) => {
+    const input = view.querySelector(".extendlm-input");
+    input.value = text;
+    view.querySelector(".extendlm-ask").click();
+    // The answer appears before chat history is saved. Until the input is enabled the button cancels.
+    const ready = await wait(() => !input.disabled && view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === count, 30000);
+    if (!ready) throw new Error("Chat did not finish turn " + count);
+  };
   const FOLDER = ${JSON.stringify(FOLDER)};
   const note = (name) => app.vault.getAbstractFileByPath(FOLDER + "/" + name + ".md");
 `;
@@ -103,7 +111,7 @@ try {
   `);
   assert.ok(loaded, "the plugin did not load");
   assert.equal(loaded.signedIn, false);
-  assert.equal(loaded.commands, 11);
+  assert.equal(loaded.commands, 14);
   step("plugin loads with its commands");
 
   const link = await inObsidian(`
@@ -209,13 +217,8 @@ try {
     clearNotices();
     await plugin.openChat();
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
-    const ask = async (text, count) => {
-      view.querySelector(".extendlm-input").value = text;
-      view.querySelector(".extendlm-ask").click();
-      await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === count, 30000);
-    };
-    await ask("What do my notes say?", 1);
-    await ask("And then?", 2);
+    await askInChat(view, "What do my notes say?", 1);
+    await askInChat(view, "And then?", 2);
     return {
       header: view.querySelector(".extendlm-notebook-label").innerText,
       answers: [...view.querySelectorAll(".extendlm-answer-text")].map((el) => el.innerText.trim()),
@@ -232,6 +235,19 @@ try {
   assert.ok(server.state.questions[1].conversation_id, "the follow-up did not continue the conversation");
   step("ask in the sidebar, with citations and a follow-up");
 
+  const jump = await inObsidian(`
+    const marker = q(".extendlm-answer-text button.extendlm-cite-link")[0];
+    const expected = marker.getAttribute("aria-label");
+    await app.workspace.getLeaf(false).openFile(note("Exported"));
+    marker.click();
+    await wait(() => app.workspace.getActiveFile()?.path === expected);
+    return { expected, opened: app.workspace.getActiveFile()?.path, label: marker.textContent };
+  `);
+  assert.equal(jump.label, "[1]");
+  assert.equal(jump.opened, jump.expected);
+  assert.equal(jump.opened, FOLDER + "/" + journal()[0].title + ".md");
+  step("click an answer citation to open its linked vault file");
+
   const panels = await inObsidian(`
     clearNotices();
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
@@ -245,9 +261,7 @@ try {
     view.querySelector(".extendlm-source input").click();
     await sleep(300);
     tab("chat").click();
-    view.querySelector(".extendlm-input").value = "Only some sources?";
-    view.querySelector(".extendlm-ask").click();
-    await wait(() => view.querySelectorAll(".extendlm-answer:not(.is-pending)").length === 3, 30000);
+    await askInChat(view, "Only some sources?", 3);
     tab("sources").click();
     (await wait(() => view.querySelector(".extendlm-source input"))).click();
     await sleep(300);
@@ -279,6 +293,19 @@ try {
   assert.equal(panels.kinds, 8);
   assert.deepEqual(panels.panes, [1, 1, 1], "more than one tab's content is shown at a time");
   step("sidebar: status, tabs, sources with a switch, a mind map made and saved");
+
+  const canvas = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="studio"]').click();
+    view.querySelector('[aria-label="Save mind map as Canvas"]').click();
+    const file = await wait(() => app.workspace.getActiveFile()?.extension === "canvas" && app.workspace.getActiveFile());
+    const data = JSON.parse(await app.vault.read(file));
+    view.querySelector('[data-tab="chat"]').click();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    return { path: file.path, nodes: data.nodes.length, edges: data.edges.length, original: plugin.settings.jobs.at(-1).path };
+  `);
+  assert.deepEqual(canvas, { path: panels.job.path.replace(/\.md$/, ".canvas"), nodes: 4, edges: 3, original: panels.job.path });
+  step("save a separate editable Canvas from an existing mind map");
 
   const oldIds = journal().map((source) => source.id);
   const attachments = await inObsidian(`
@@ -316,6 +343,48 @@ try {
   `);
   assert.deepEqual(cleared, { kept: 3, remaining: 0, saved: 0 });
   step("New chat retains the conversation on cancel and clears it on confirmation");
+
+  const remote = { id: "remote-new", title: "Beta", content: "Only in the notebook." };
+  server.state.notebooks["0"][1].notes.push(remote);
+  server.state.notePageSize = 8;
+  const imported = await inObsidian(`
+    const importing = plugin.manageNotes("import");
+    const row = await wait(() => q(".extendlm-import-row")[0]);
+    row.querySelector("input").click();
+    q(".modal .mod-cta").find((button) => button.innerText === "Import").click();
+    await importing;
+    return { text: await app.vault.read(note("Beta 2")), links: Object.keys(plugin.settings.sentNotes["nb-journal"]) };
+  `);
+  assert.equal(imported.text, remote.content);
+  assert.deepEqual(imported.links, [FOLDER + "/Alpha.md", FOLDER + "/Beta 2.md"]);
+  step("import a paginated note without overwriting a file with the same title");
+  remote.content = "Edited remotely.";
+  const synced = await inObsidian(`
+    const syncing = plugin.manageNotes("sync");
+    // Obsidian can add a second select for display. Only inspect the actual option values.
+    const choices = () => q(".extendlm-note-list select").filter((item) => ["push", "pull", "skip"].includes(item.value));
+    await wait(() => choices().length === 2);
+    const directions = choices().map((item) => item.value);
+    q(".modal .mod-cta").find((button) => button.innerText === "Apply changes").click();
+    await syncing;
+    return { directions, text: await app.vault.read(note("Beta 2")), backup: await app.vault.adapter.read("ExtendLM backups/Beta 2.md") };
+  `);
+  assert.deepEqual(synced, { directions: ["push", "pull"], text: remote.content, backup: "Only in the notebook." });
+  assert.match(server.state.notebooks["0"][1].notes[0].content, /Changed for chat/);
+  step("review both sync directions and preserve a backup");
+  remote.content = "Changed online.";
+  const conflict = await inObsidian(`
+    await app.vault.modify(note("Beta 2"), "Changed locally.");
+    const syncing = plugin.manageNotes("sync");
+    const select = await wait(() => q(".extendlm-note-list select").find((item) => item.value === "skip"));
+    const versions = q(".extendlm-compare pre").map((el) => el.textContent);
+    q(".modal .mod-cta").find((button) => button.innerText === "Apply changes").click();
+    await syncing;
+    return { direction: select.value, versions, text: await app.vault.read(note("Beta 2")) };
+  `);
+  assert.deepEqual(conflict, { direction: "skip", versions: ["Changed locally.", "Changed online."], text: "Changed locally." });
+  assert.equal(remote.content, "Changed online.");
+  step("keep both copies on conflict by default");
 
   const settings = await inObsidian(`
     app.setting.open();

@@ -39,12 +39,17 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
 - **Send notes as notes.** The same choices for notes, but each one lands in the notebook's notes list instead of
   its sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
   100,000 characters; send longer ones as sources.
+- **Import and sync linked notes.** On the Sources tab, use the download icon to select notebook notes and
+  save them as Markdown. Use the two arrows to review changes in either direction. [How sync works](#syncing-notes).
 - **Choose or create a notebook.** The box at the top of the sidebar shows the notebook in use: select it to pick
   the Google account (when you have several) and another notebook, or make a new one with the **+** next to it.
 - **See and switch sources.** The Sources tab lists what is in the notebook. A source you switch off is left
   out of your questions and of the Studio items you generate.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
   note or copy it.
+  - Click a linked citation number or its file name to open the original vault file. For Markdown, the plugin
+    looks for the quoted passage. Inserting an answer includes Obsidian links for matching citations. Older
+    chat entries saved without source IDs and sources with no vault file still show plain references.
   - Optionally include the note you have open, and add other vault files with **@ File** or by typing `@`: they
     are added to the notebook before the question is asked. The same confirmation applies to replacements.
     Canceling keeps your question in the input box. Including the open note is off by default.
@@ -53,6 +58,9 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   infographics, with Gemini Notebook's own options. Gemini Notebook needs a few minutes for one; the plugin saves
   the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
   - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
+    Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
+    per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
+    new board and keeps your edits to previous copies.
   - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or
     delete it from the notebook.
 - **Know what is going on.** The status line shows whether you are signed in and whether the extension in your
@@ -84,6 +92,25 @@ The Studio tab, and the dialog one of its buttons opens:
    browser that has ExtendLM.
 4. Select **Choose** next to **Notebook**, or run **Choose notebook** from the command palette.
 
+## Syncing notes
+
+1. Choose a notebook. Run **Import notebook notes** to select notes and a destination folder, or send a vault
+   note **as a note**. The plugin remembers the link in this vault. Import skips linked notes and appends a
+   number if a file with the same name already exists.
+2. Run **Sync linked notes** to check linked Markdown files in this notebook. Review each proposed direction.
+   **Vault → notebook** sends the text with links converted to readable names and comments left out.
+   **Notebook → vault** replaces the file contents with the notebook's Markdown.
+3. If both copies changed, expand **Compare versions**. The default is **Skip**. You can choose which copy to
+   keep or cancel and merge your edits first. Older links with no recorded version also need review if the
+   texts differ.
+4. Choose **Apply changes**. The plugin rechecks both copies and stops if either changed during review.
+   Before replacing a vault file it saves the original in the vault's `ExtendLM backups` folder. If you
+   resolve a conflict by sending the local copy, the notebook version is backed up there too.
+
+Sync runs on demand and covers note contents only. Renaming a file in Obsidian keeps its link. File names,
+notebook titles, uploaded sources and deletions do not sync. A missing copy is never deleted on the other side.
+An interrupted batch leaves completed changes in place. Run sync again to review what remains.
+
 ## Commands
 
 | Command | What it does |
@@ -91,6 +118,9 @@ The Studio tab, and the dialog one of its buttons opens:
 | Open notebook sidebar | Opens the sidebar with the status, sources, Studio items and chat. |
 | Send current note to notebook as a source | Sends the open note or file as a source. |
 | Send current note to notebook as a note | Sends the open note into the notebook's notes list. |
+| Import notebook notes | Selects notebook notes to save as linked Markdown files in a vault folder. |
+| Sync linked notes | Reviews and applies edits in either direction for the selected notebook. |
+| Save mind map as Canvas | Opens a separate editable Canvas for a selected mind map. |
 | Send selection to notebook as a source | Sends the selected text as its own source. |
 | Send selection to notebook as a note | Sends the selected text as its own note. |
 | Choose notebook | Picks the Google account (when you have several) and the notebook, or makes a new one. |
@@ -108,7 +138,7 @@ Files and folders in the file explorer, and selected text in the editor, have th
 - **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
   choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
   extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come
-  back the same way.
+  back the same way, as do notes you import or compare during sync and mind maps you convert to Canvas.
 - **When.** Your notes, files and questions are sent only when you use a command, a menu action or the sidebar.
   In the background the plugin asks the server two things, without sending any content: whether the extension
   is connected (once a minute while the sidebar is open), and whether Studio items you started are ready (every
@@ -120,13 +150,15 @@ Files and folders in the file explorer, and selected text in the editor, have th
   the browser's answer, and stops as soon as it arrives or you cancel.
 - **What is stored.** The sign-in tokens are kept in Obsidian's secret storage, not in your vault's files. The
   plugin's `data.json` holds the chosen notebook, your options, which file became which source or note (so a
-  changed one can replace it), a hash of the text of notes sent as sources to detect unchanged text, the
+  changed one can replace it), hashes of uploaded text and both versions of linked notes, the
   sources you switched off, and the Studio items you started. With "Keep the
-  chat between sessions" on, it also holds your recent questions and answers as plain text; "New chat" clears
+  chat between sessions" on, it also holds your recent questions, answers, quotes and citation IDs as plain text. "New chat" clears
   them, and so does turning the option off.
 - **Files outside the vault.** None are read or written.
 
 ## Development
+
+See the [roadmap](ROADMAP.md) for upcoming work and proposed features.
 
 ```sh
 npm install

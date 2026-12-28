@@ -14,7 +14,7 @@ export interface SavedTurn {
   question: string;
   /** Markdown. */
   answer: string;
-  citations: { number: number; title: string; quote: string }[];
+  citations: { number: number; title: string; quote: string; sourceIds?: string[] }[];
 }
 
 export interface SavedChat {

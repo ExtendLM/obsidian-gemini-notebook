@@ -4,7 +4,7 @@
 import type { Artifact, ExtendLMApi, NotebookTarget } from "./mcp/api";
 import type { ToolCallOptions } from "./mcp/client";
 import { McpError } from "./mcp/errors";
-import { mindMapToMarkdown, readMindMap } from "./mindMap";
+import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "./mindMap";
 import { STUDIO_SAVE_FORMATS } from "./studioKinds";
 
 export interface StudioJob {
@@ -34,15 +34,30 @@ export interface VaultFiles {
 
 const MAX_KEPT_JOBS = 100;
 
+/** JSON export supports both Studio maps and older notes that NotebookLM lists as artifacts. */
+const exportedMindMap = (bytes: ArrayBuffer) => {
+  let tree: unknown;
+  try {
+    tree = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new McpError("protocol", "Invalid mind map JSON");
+  }
+  const root = readMindMap(tree);
+  if (!root) throw new McpError("protocol", "The mind map has an unexpected shape");
+  return root;
+};
+
 /** A title as a file name: without the characters file systems and Obsidian links cannot have. */
 export const safeFileName = (title: string): string =>
   title
     .replace(/[\\/:*?"<>|#^[\]]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
+    .replace(/^\.+/, "")
+    .trim()
     .slice(0, 120) || "Untitled";
 
-const freePath = (files: VaultFiles, folder: string, name: string, extension: string): string => {
+export const freePath = (files: Pick<VaultFiles, "exists">, folder: string, name: string, extension: string): string => {
   const base = (folder ? folder + "/" : "") + name;
   if (!files.exists(base + "." + extension)) return base + "." + extension;
   for (let n = 2; ; n++) {
@@ -86,6 +101,16 @@ export class StudioTracker {
     return job;
   }
 
+  /** A separate, editable copy. Keep the job's Markdown path and any existing canvas intact. */
+  async saveCanvas(target: NotebookTarget, map: { id: string; title: string }, folder: string): Promise<string> {
+    const exported = await this.api.exportArtifact(target, map.id, "mind_map", "json");
+    const root = exportedMindMap(exported.bytes);
+    if (folder) await this.files.ensureFolder(folder);
+    const path = freePath(this.files, folder, safeFileName(map.title || root.name), "canvas");
+    await this.files.writeText(path, JSON.stringify(mindMapToCanvas(root), null, 2));
+    return path;
+  }
+
   /** Exports a finished item and writes it into the folder; returns the new file's path. */
   async save(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
     const format = STUDIO_SAVE_FORMATS[artifact.kind];
@@ -94,15 +119,7 @@ export class StudioTracker {
     if (folder) await this.files.ensureFolder(folder);
     const path = freePath(this.files, folder, safeFileName(artifact.title), format.extension);
     if (artifact.kind === "mind_map") {
-      let tree: unknown;
-      try {
-        tree = JSON.parse(new TextDecoder().decode(exported.bytes));
-      } catch {
-        tree = null;
-      }
-      const root = readMindMap(tree);
-      if (!root) throw new McpError("protocol", "The mind map has an unexpected shape");
-      await this.files.writeText(path, mindMapToMarkdown(root));
+      await this.files.writeText(path, mindMapToMarkdown(exportedMindMap(exported.bytes)));
     } else if (format.text) {
       await this.files.writeText(path, new TextDecoder().decode(exported.bytes));
     } else {

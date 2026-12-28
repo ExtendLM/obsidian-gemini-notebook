@@ -6,6 +6,7 @@ import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type
 
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
+import { LinkedNotes } from "./linkedNotes";
 import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
 import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget } from "./mcp/api";
 import { McpClient } from "./mcp/client";
@@ -15,6 +16,7 @@ import { randomToken } from "./mcp/pkce";
 import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
+import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles } from "./studio";
@@ -23,7 +25,8 @@ import { NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync"
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
-import { NEW_NOTEBOOK, pickAccount, pickNotebook } from "./ui/pickers";
+import { chooseImports, chooseSync } from "./ui/notesModal";
+import { NEW_NOTEBOOK, pickAccount, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
 import { promptText } from "./ui/textPrompt";
@@ -86,6 +89,8 @@ export default class ExtendLMPlugin extends Plugin {
   tracker!: StudioTracker;
   status: PluginStatus = { connection: "unknown", activity: null };
   private sync!: NoteSync;
+  private linkedNotes!: LinkedNotes;
+  private notesBusy = false;
   private serverUrl = MCP_SERVER_URL;
   private accountsCache: { at: number; accounts: Account[] } | null = null;
   private sourcesCache: { notebookId: string; at: number; sources: NotebookSource[] } | null = null;
@@ -98,6 +103,7 @@ export default class ExtendLMPlugin extends Plugin {
     this.session = new Session(obsidianHttp, new SecretSessionStore(this.app), this.serverUrl);
     this.api = new ExtendLMApi(new McpClient(obsidianHttp, this.serverUrl, this.session), obsidianHttp, () => randomToken(18));
     this.sync = new NoteSync(this.api, this.settings.sent, this.settings.sentNotes, this.settings.recent, () => this.saveSettings());
+    this.linkedNotes = new LinkedNotes(this.api, this.settings.sentNotes, noteFiles(this.app.vault), () => this.saveSettings());
     this.tracker = new StudioTracker(
       this.api,
       this.settings.jobs,
@@ -387,6 +393,67 @@ export default class ExtendLMPlugin extends Plugin {
     return sources.filter((source) => source.ready && this.isSourceEnabled(source.id)).map((source) => source.id);
   }
 
+  /** Review before writing. Bind every call to the notebook shown in the dialog, even if the user switches. */
+  async manageNotes(action: "import" | "sync"): Promise<void> {
+    if (this.notesBusy) {
+      new Notice(t("notes_busy"));
+      return;
+    }
+    this.notesBusy = true;
+    let done = 0;
+    let total = 0;
+    const label = t(action === "import" ? "notes_import" : "notes_sync");
+    const progress = new Notice(label + "…", 0);
+    try {
+      const notebook = await this.currentNotebook();
+      const name = notebookLabel(notebook, t("notebook_untitled"));
+      const run = <T>(work: (target: NotebookTarget) => Promise<T>): Promise<T> =>
+        this.withAccess(async () => work(await this.target(notebook)));
+      if (action === "import") {
+        const available = await run((target) => this.linkedNotes.available(target));
+        if (!available.length) {
+          new Notice(t("notes_none"));
+          return;
+        }
+        const choice = await chooseImports(this.app, name, available, this.studioFolder());
+        if (!choice) return;
+        total = choice.ids.length;
+        for (const id of choice.ids) {
+          progress.setMessage(label + " · " + (done + 1) + "/" + total);
+          await run((target) => this.linkedNotes.importNote(target, id, choice.folder));
+          done++;
+        }
+      } else {
+        if (!Object.keys(this.settings.sentNotes[notebook.id] ?? {}).length) {
+          new Notice(t("notes_unlinked"));
+          return;
+        }
+        const changes = await run((target) => this.linkedNotes.preview(target));
+        if (!changes.length) {
+          new Notice(t("notes_current"));
+          return;
+        }
+        const choices = await chooseSync(this.app, name, changes);
+        total = choices.length;
+        for (const { change, direction } of choices) {
+          progress.setMessage(label + " · " + (done + 1) + "/" + total);
+          await run((target) => this.linkedNotes.apply(target, change, direction));
+          done++;
+        }
+      }
+    } catch (error) {
+      this.report(error);
+    } finally {
+      progress.hide();
+      this.notesBusy = false;
+      if (total) {
+        new Notice(label + " · " + done + "/" + total);
+        this.sourcesCache = null;
+        this.refreshViews("sources");
+      }
+    }
+  }
+
   // Sending notes and files
 
   private itemFor(file: TFile): NoteItem {
@@ -611,6 +678,26 @@ export default class ExtendLMPlugin extends Plugin {
     return this.withAccess(async () => this.api.artifacts(await this.target(notebook)));
   }
 
+  async saveCanvas(artifact?: Artifact): Promise<void> {
+    const notebook = await this.currentNotebook();
+    let map: { id: string; title: string } | null | undefined = artifact;
+    if (!map) {
+      const maps = await this.withAccess(async () => this.api.mindMaps(await this.target(notebook)));
+      if (!maps.length) {
+        new Notice(t("canvas_empty"));
+        return;
+      }
+      map = await pickMindMap(this.app, maps);
+    }
+    if (!map) return;
+    const selected = map;
+    const folder = this.tracker.jobFor(selected.id)?.folder ?? this.studioFolder();
+    const path = await this.withAccess(async () => this.tracker.saveCanvas(await this.target(notebook), selected, folder));
+    new Notice(t("studio_saved", { title: selected.title, path }));
+    const file = this.app.vault.getFileByPath(path);
+    if (file) await this.app.workspace.getLeaf("tab").openFile(file);
+  }
+
   /** Opens the dialog for a new Studio item, on the given kind when the sidebar's button named one. */
   openGenerate(kind?: string): void {
     void this.currentNotebook()
@@ -704,6 +791,8 @@ export default class ExtendLMPlugin extends Plugin {
 
   private addCommands(): void {
     this.addCommand({ id: "open-chat", name: t("command_open_chat"), callback: () => void this.openChat() });
+    this.addCommand({ id: "import-notes", name: t("notes_import"), callback: () => void this.manageNotes("import") });
+    this.addCommand({ id: "sync-notes", name: t("notes_sync"), callback: () => void this.manageNotes("sync") });
     const sendNote = (id: string, name: string, kind: SendKind): void => {
       this.addCommand({
         id,
@@ -733,6 +822,7 @@ export default class ExtendLMPlugin extends Plugin {
     sendSelection("send-selection-as-note", t("command_send_selection_as_note"), "note");
     this.addCommand({ id: "choose-notebook", name: t("command_choose_notebook"), callback: () => void this.chooseNotebook().catch((error: unknown) => this.report(error)) });
     this.addCommand({ id: "generate", name: t("command_generate"), callback: () => this.openGenerate() });
+    this.addCommand({ id: "mind-map-canvas", name: t("canvas_save"), callback: () => void this.saveCanvas().catch((error: unknown) => this.report(error)) });
     this.addCommand({ id: "check-studio", name: t("command_check_studio"), callback: () => void this.checkStudio() });
     this.addCommand({
       id: "check-connection",

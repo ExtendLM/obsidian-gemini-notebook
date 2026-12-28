@@ -166,6 +166,7 @@ export class StudioPanel {
     };
     if (artifact.lifecycle === "ready") {
       const file = this.savedFile(artifact);
+      if (artifact.kind === "mind_map") button("layout-dashboard", t("canvas_save"), () => this.plugin.saveCanvas(artifact));
       if (artifact.kind === "audio") {
         button("play", t("studio_play"), async () => {
           const saved = await this.saved(artifact);

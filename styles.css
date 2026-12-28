@@ -481,3 +481,59 @@ button.extendlm-tab.is-active {
 .extendlm-ask {
   flex: none;
 }
+
+.extendlm-note-list {
+  max-height: 42vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.extendlm-import-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2);
+  border-radius: var(--radius-s);
+}
+
+.extendlm-import-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+button.extendlm-cite-link {
+  display: inline;
+  height: auto;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--link-color);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+button.extendlm-cite-link:hover {
+  color: var(--link-color-hover);
+}
+
+.extendlm-citation button.extendlm-cite-link + button {
+  margin-inline-start: var(--size-4-2);
+}
+
+.extendlm-compare {
+  margin-bottom: var(--size-4-2);
+  font-size: var(--font-ui-small);
+}
+
+.extendlm-compare summary {
+  margin-bottom: var(--size-4-1);
+  color: var(--link-color);
+}
+
+.extendlm-compare pre {
+  max-height: 12em;
+  overflow: auto;
+  padding: var(--size-4-2);
+  white-space: pre-wrap;
+  background: var(--background-secondary);
+}

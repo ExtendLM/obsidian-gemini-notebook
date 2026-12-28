@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ExtendLMApi, NotebookTarget } from "../src/mcp/api";
 import { McpError } from "../src/mcp/errors";
-import { mindMapToMarkdown, readMindMap } from "../src/mindMap";
+import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "../src/mindMap";
 import { safeFileName, StudioTracker, type StudioJob, type VaultFiles } from "../src/studio";
 import { STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
 import { NoteSync, type SentMap } from "../src/sync";
@@ -168,6 +168,51 @@ describe("Studio items", () => {
     const second = await tracker.save(research, audio, "Audio");
     expect([first, second]).toEqual(["Audio/Deep dive.m4a", "Audio/Deep dive 2.m4a"]);
     expect([...vault.binaries.get(first)!]).toEqual([0, 1, 2, 3, 250, 251, 252]);
+  });
+
+  it("exports editable Canvas copies while keeping the Markdown job intact", async () => {
+    server.state.artifactChecksBeforeReady = 1;
+    const job = await start("generate_mind_map");
+    await tracker.check();
+    const [map] = await api.mindMaps(research);
+    const path = await tracker.saveCanvas(research, map, "Studio");
+    const second = await tracker.saveCanvas(research, map, "Studio");
+    expect(path).toBe("Studio/" + map.title + ".canvas");
+    expect(second).toBe("Studio/" + map.title + " 2.canvas");
+    expect(job.path).toMatch(/\.md$/);
+    const canvas = JSON.parse(vault.texts.get(path)!) as ReturnType<typeof mindMapToCanvas>;
+    expect(canvas.nodes.map((card) => card.text)).toEqual([map.title, "First branch", 'A "quoted" leaf', "Second branch"]);
+    expect(canvas.edges).toHaveLength(3);
+    const ids = new Set(canvas.nodes.map((node) => node.id));
+    expect(canvas.edges.every((edge) => ids.has(edge.fromNode) && ids.has(edge.toNode))).toBe(true);
+    expect(new Set([...ids, ...canvas.edges.map((edge) => edge.id)]).size).toBe(7);
+  });
+
+  it("reserves space for tall cards and deep subtrees in the same column", () => {
+    const canvas = mindMapToCanvas({ name: "Root", children: [
+      { name: "Tall".repeat(500), children: [{ name: "Leaf" }] },
+      { name: "Second", children: [{ name: "多".repeat(400) }, { name: "Last" }] },
+    ] });
+    for (const [index, card] of canvas.nodes.entries()) {
+      for (const other of canvas.nodes.slice(index + 1)) {
+        if (card.x === other.x) expect(card.y + card.height).toBeLessThan(other.y);
+      }
+    }
+  });
+
+  it("uses JSON export for a legacy note listed as a Studio map", async () => {
+    // The live extension merges old maps into the artifact list. The dedicated map reader can
+    // reject that id even when the same map can be exported and opened as Markdown.
+    server.state.notebooks["0"][0].artifacts.push({
+      id: "legacy-note", title: "Field observations", kind: "mind_map", lifecycle: "ready",
+    });
+    const [map] = await api.mindMaps(research);
+    const path = await tracker.saveCanvas(research, map, "");
+    expect(path).toBe("Field observations.canvas");
+    expect(vault.texts.get(path)).toContain('"text": "Field observations"');
+    const calls = server.state.requests.map((request) => request.name);
+    expect(calls).toContain("export_artifact");
+    expect(calls).not.toContain("get_notebook_mind_map");
   });
 
   it("recognizes the listed audio and video overviews and exports them with the shorter tool names", async () => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { normalizeMath } from "../src/mathText";
 import type { NotebookTarget } from "../src/mcp/api";
-import { NoteSync, type NoteItem, type RecentMap, type SentMap } from "../src/sync";
+import { citationId, linkedPath, NoteSync, type NoteItem, type RecentMap, type SentMap } from "../src/sync";
 import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
 import { signedInApi } from "./helpers";
 
@@ -69,6 +69,8 @@ describe("sending notes", () => {
     expect(sources().map((source) => source.content)).toEqual(["First, edited"]);
     expect(sources()[0].id).not.toBe(oldId);
     expect(sent["nb-journal"]["One.md"].mtime).toBe(200);
+    expect(citationId(sent, "nb-journal", sources()[0].id)).toBe(oldId);
+    expect(linkedPath(sent, "nb-journal", oldId)).toBe("One.md");
   });
 
   it("asks once about live replacements and cancels the entire mixed batch before any writes", async () => {
@@ -198,7 +200,10 @@ describe("sending notes as notes", () => {
     expect(report).toMatchObject({ added: 1, updated: 0, unchanged: 0, failed: [] });
     expect(notes().map((item) => [item.title, item.content])).toEqual([["One", "First link"]]);
     expect(sources()).toEqual([]);
-    expect(sentNotes["nb-journal"]["a/One.md"]).toEqual({ id: notes()[0].id, mtime: 100 });
+    const record = sentNotes["nb-journal"]["a/One.md"];
+    expect(record).toMatchObject({ id: notes()[0].id, mtime: 100 });
+    expect(record.localHash).toBeTruthy();
+    expect(record.textHash).toBeTruthy();
     expect(sent["nb-journal"] ?? {}).toEqual({});
   });
 
