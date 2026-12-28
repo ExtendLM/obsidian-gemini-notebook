@@ -8,7 +8,7 @@ import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
 import { LinkedNotes } from "./linkedNotes";
 import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
-import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget } from "./mcp/api";
+import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget, type SourceText } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -16,7 +16,9 @@ import { randomToken } from "./mcp/pkce";
 import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
-import { chatMarkdown, folderSetting, rememberedFolder, toSavedTurn } from "./chatTurns";
+import { chatMarkdown, toSavedTurn } from "./chatTurns";
+import { itemDocument, saveNotebook, type SaveVault } from "./notebookSave";
+import { folderSetting, rememberedFolder } from "./savedFolder";
 import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
@@ -27,7 +29,8 @@ import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
-import { chooseChatFolder } from "./ui/saveChatModal";
+import { chooseFolder } from "./ui/folderModal";
+import { chooseNotebookSave } from "./ui/notebookSaveModal";
 import { NEW_NOTEBOOK, pickAccount, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
@@ -93,6 +96,8 @@ export default class ExtendLMPlugin extends Plugin {
   private sync!: NoteSync;
   private linkedNotes!: LinkedNotes;
   private notesBusy = false;
+  /** A whole-notebook save that is running; aborting it stops the save. */
+  private notebookSave: AbortController | null = null;
   private serverUrl = MCP_SERVER_URL;
   private accountsCache: { at: number; accounts: Account[] } | null = null;
   private sourcesCache: { notebookId: string; at: number; sources: NotebookSource[] } | null = null;
@@ -121,6 +126,7 @@ export default class ExtendLMPlugin extends Plugin {
     this.addSettingTab(new SettingsTab(this.app, this));
     this.addCommands();
     this.addMenus();
+    this.register(() => this.notebookSave?.abort());
 
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
@@ -482,7 +488,7 @@ export default class ExtendLMPlugin extends Plugin {
     return item;
   }
 
-  /** Sends the open file to the notebook as a source; the sidebar's "Send note" button. */
+  /** Sends the open file to the notebook as a source; the sidebar's "Send source" button. */
   sendActiveFile(): void {
     const file = this.app.workspace.getActiveFile();
     if (file && isSendable(file)) void this.sendFiles([file], "source");
@@ -697,14 +703,15 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   /**
-   * Writes a conversation into a new note, opens it in a new tab and returns its path. The folder is the one
-   * remembered for saved chats, else the user is asked; null when they back out.
+   * Writes a conversation, or the one question and answer that `name` names the note after, into a new note,
+   * opens it in a new tab and returns its path. The folder is the one remembered for saved chats, else the
+   * user is asked; null when they back out.
    */
-  async saveChat(turns: readonly SavedTurn[]): Promise<string | null> {
+  async saveChat(turns: readonly SavedTurn[], name?: string): Promise<string | null> {
     const notebook = await this.currentNotebook();
     let folder = rememberedFolder(this.settings.chatFolder);
     if (folder === null) {
-      const choice = await chooseChatFolder(this.app, this.openFolder());
+      const choice = await chooseFolder(this.app, { title: t(name === undefined ? "command_save_chat" : "chat_save_turn_tip"), folder: this.openFolder(), folderDesc: t("chat_save_folder_desc"), rememberDesc: t("chat_save_remember_desc") });
       if (!choice) return null;
       folder = choice.folder;
       if (choice.remember) {
@@ -728,7 +735,7 @@ export default class ExtendLMPlugin extends Plugin {
       return links.size > 0 ? [...links].join(", ") : null;
     };
     const content = chatMarkdown(t("chat_note_intro", { notebook: title, date }), turns, linkFor);
-    const created = await noteFiles(this.app.vault).create(folder, t("chat_note_name", { notebook: title, date }), content);
+    const created = await noteFiles(this.app.vault).create(folder, name?.trim() || t("chat_note_name", { notebook: title, date }), content);
     const file = this.app.vault.getFileByPath(created.path);
     if (file) await this.app.workspace.getLeaf("tab").openFile(file);
     return created.path;
@@ -747,6 +754,224 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   /** Where Studio files go unless told otherwise: the setting, or the folder of the open note. */
+  /** The text Gemini Notebook holds for a source, or for a note listed with the sources. */
+  async sourceText(id: string): Promise<SourceText> {
+    const notebook = await this.currentNotebook();
+    return this.withAccess(async () => this.api.sourceText(await this.target(notebook), id));
+  }
+
+  /** The vault file a source or a note of the chosen notebook came from, when it is still there. */
+  vaultFileOf(id: string): TFile | null {
+    const notebookId = this.settings.notebook?.id;
+    if (notebookId === undefined) return null;
+    const path = linkedPath(this.settings.sent, notebookId, id) ?? linkedPath(this.settings.sentNotes, notebookId, id);
+    return path ? this.app.vault.getFileByPath(path) : null;
+  }
+
+  /**
+   * Saves a source's text into the vault as a note and opens it; returns its path. The folder is the one
+   * remembered for saved sources, else the user is asked; null when they back out.
+   */
+  async saveSource(source: Pick<NotebookSource, "id" | "title" | "kind">, known?: SourceText): Promise<string | null> {
+    await this.currentNotebook();
+    let folder = rememberedFolder(this.settings.sourceFolder);
+    if (folder === null) {
+      const choice = await chooseFolder(this.app, { title: t("source_save"), folder: this.openFolder(), folderDesc: t("source_save_folder_desc"), rememberDesc: t("source_save_remember_desc") });
+      if (!choice) return null;
+      folder = choice.folder;
+      if (choice.remember) {
+        this.settings.sourceFolder = folderSetting(folder, false);
+        await this.saveSettings();
+      }
+    }
+    const shown = source.title || t("notebook_untitled");
+    this.setActivity(t("studio_saving", { title: shown }));
+    try {
+      const text = known ?? (await this.sourceText(source.id));
+      const title = text.title || shown;
+      const created = await noteFiles(this.app.vault).create(folder, title, itemDocument({ id: source.id, kind: source.kind, title, content: text.content, url: text.url }));
+      new Notice(t("studio_saved", { title, path: created.path }));
+      const file = this.app.vault.getFileByPath(created.path);
+      if (file) await this.app.workspace.getLeaf("tab").openFile(file);
+      return created.path;
+    } finally {
+      this.setActivity(null);
+    }
+  }
+
+  /** Whether a failure would fail every item that follows too (signed out, browser gone, no network). */
+  private stopsEverything(error: unknown): boolean {
+    return isConnectionProblem(error) || (isMcpError(error) && (error.kind === "sign_in_required" || error.kind === "more_access_required" || error.kind === "network" || error.kind === "cancelled"));
+  }
+
+  /**
+   * Saves several of the notebook's sources into a vault folder, each as a note with the source's text. A
+   * source that the folder already holds is left as it is; what came from this vault is not offered.
+   */
+  async importSources(): Promise<void> {
+    if (this.notesBusy) {
+      new Notice(t("notes_busy"));
+      return;
+    }
+    this.notesBusy = true;
+    const label = t("sources_import");
+    const progress = new Notice(label + "…", 0);
+    try {
+      const notebook = await this.currentNotebook();
+      const name = notebookLabel(notebook, t("notebook_untitled"));
+      const sources = (await this.sources(true)).filter((source) => source.kind === "source" && source.ready && !this.vaultFileOf(source.id));
+      if (sources.length === 0) {
+        new Notice(t("sources_import_none"));
+        return;
+      }
+      const choice = await chooseImports(this.app, name, sources, rememberedFolder(this.settings.sourceFolder) ?? this.openFolder(), {
+        title: label,
+        desc: t("sources_import_desc", { notebook: name }),
+        choose: t("sources_import_choose"),
+        selected: (count) => t("sources_import_selected", { count }),
+      });
+      if (!choice) return;
+      // A source is known in the folder by the id in its note's properties.
+      const folder = choice.folder ? normalizePath(choice.folder) : "";
+      const held = new Set<unknown>();
+      for (const file of this.app.vault.getMarkdownFiles()) {
+        if ((file.parent?.isRoot() ? "" : file.parent?.path) === folder) held.add(this.app.metadataCache.getFileCache(file)?.frontmatter?.notebooklm_id);
+      }
+      const titles = new Map(sources.map((source) => [source.id, source.title]));
+      let saved = 0;
+      let skipped = 0;
+      let failed = 0;
+      for (const id of choice.ids) {
+        progress.setMessage(label + " · " + (saved + skipped + failed + 1) + "/" + choice.ids.length);
+        if (held.has(id)) {
+          skipped++;
+          continue;
+        }
+        try {
+          const text = await this.sourceText(id);
+          const title = text.title || titles.get(id) || t("notebook_untitled");
+          await noteFiles(this.app.vault).create(folder, title, itemDocument({ id, kind: "source", title, content: text.content, url: text.url }));
+          saved++;
+        } catch (error) {
+          if (this.stopsEverything(error)) throw error;
+          failed++;
+        }
+      }
+      const lines = [tCount("sources_imported", saved, { folder: folder || t("studio_vault_root") })];
+      if (skipped > 0) lines.push(tCount("sources_import_skipped", skipped));
+      if (failed > 0) lines.push(tCount("notebook_save_failed", failed));
+      new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
+    } catch (error) {
+      this.report(error);
+    } finally {
+      this.notesBusy = false;
+      progress.hide();
+    }
+  }
+
+  /**
+   * Saves the whole notebook into the vault as a folder of notes, laid out like the extension's export to
+   * Obsidian. Saving again updates what changed and leaves files edited in Obsidian alone.
+   */
+  async saveNotebook(): Promise<void> {
+    if (this.notebookSave) {
+      new Notice(t("notebook_save_busy"));
+      return;
+    }
+    const notebook = await this.currentNotebook();
+    const name = notebookLabel(notebook, t("notebook_untitled"));
+    const choice = await chooseNotebookSave(this.app, name, { folder: this.settings.notebookFolder, include: this.settings.notebookInclude });
+    if (!choice || this.notebookSave) return;
+    this.settings.notebookFolder = choice.folder;
+    this.settings.notebookInclude = choice.include;
+    // What was written is kept per folder: the same notebook saved somewhere else is saved there in full.
+    const records = (this.settings.notebookSaves[choice.folder.toLowerCase()] ??= {});
+    const record = (records[notebook.id] ??= { folder: "", items: {} });
+    const takenFolders = new Set(Object.entries(records).flatMap(([id, other]) => (id !== notebook.id && other.folder ? [other.folder.toLowerCase()] : [])));
+    const vaultFileOf = (id: string): string | undefined => this.vaultFileOf(id)?.path;
+
+    const controller = new AbortController();
+    this.notebookSave = controller;
+    // Progress with a way to stop; a click on the notice itself only hides it.
+    const shown = createFragment();
+    const label = shown.createSpan({ text: t("notebook_save_reading", { notebook: name }) });
+    const stop = shown.createEl("button", { cls: "extendlm-notice-button", text: t("notebook_save_stop") });
+    stop.addEventListener("click", () => controller.abort());
+    const progress = new Notice(shown, 0);
+    this.setActivity(t("notebook_save_reading", { notebook: name }));
+    try {
+      const report = await this.withAccess(async () =>
+        saveNotebook({
+          reader: this.api,
+          target: await this.target(notebook),
+          notebook: { id: notebook.id, title: notebook.title, emoji: notebook.emoji },
+          baseFolder: choice.folder,
+          include: choice.include,
+          record,
+          takenFolders,
+          vault: this.saveVault(),
+          vaultFileOf,
+          labels: { sources: t("notebook_save_sources"), notes: t("notebook_save_notes"), studio: t("notebook_save_studio"), chat: t("notebook_save_chat") },
+          fatal: (error) => this.stopsEverything(error),
+          signal: controller.signal,
+          onProgress: (done, total) => {
+            const text = t("notebook_save_progress", { notebook: name, done, total });
+            label.setText(text);
+            this.setActivity(text);
+          },
+        }),
+      );
+      const lines = [t("notebook_save_summary", { notebook: name, folder: report.folder, written: report.written, updated: report.updated, unchanged: report.unchanged })];
+      if (report.linked > 0) lines.push(tCount("notebook_save_linked", report.linked));
+      if (report.keptEdited > 0) lines.push(tCount("notebook_save_kept", report.keptEdited));
+      if (report.failed > 0) lines.push(tCount("notebook_save_failed", report.failed));
+      new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
+      const index = this.app.vault.getFileByPath(report.index);
+      if (index) await this.app.workspace.getLeaf("tab").openFile(index);
+    } catch (error) {
+      // What was written so far stays, and the next save goes on from there.
+      if (controller.signal.aborted) new Notice(t("notebook_save_stopped", { folder: record.folder || choice.folder || t("studio_vault_root") }), SUMMARY_NOTICE_MS);
+      else this.report(error);
+    } finally {
+      this.notebookSave = null;
+      progress.hide();
+      this.setActivity(null);
+      if (!record.folder) delete records[notebook.id];
+      await this.saveSettings();
+    }
+  }
+
+  private saveVault(): SaveVault {
+    const vault = this.app.vault;
+    const fileAt = (path: string) => vault.getFileByPath(normalizePath(path));
+    return {
+      exists: (path) => vault.getAbstractFileByPath(normalizePath(path)) !== null,
+      readText: async (path) => {
+        const file = fileAt(path);
+        return file ? vault.read(file) : null;
+      },
+      size: (path) => fileAt(path)?.stat.size ?? null,
+      ensureFolder: async (path) => {
+        // Level by level: the folders above may be missing too.
+        let folder = "";
+        for (const part of normalizePath(path).split("/")) {
+          folder = folder ? folder + "/" + part : part;
+          if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder);
+        }
+      },
+      writeText: async (path, text) => {
+        const file = fileAt(path);
+        if (file) await vault.process(file, () => text);
+        else await vault.create(normalizePath(path), text);
+      },
+      writeBinary: async (path, bytes) => {
+        const file = fileAt(path);
+        if (file) await vault.modifyBinary(file, bytes);
+        else await vault.createBinary(normalizePath(path), bytes);
+      },
+    };
+  }
+
   /** The folder of the note that is open, where the save dialog starts; without one, the folder for Studio files. */
   private openFolder(): string {
     const parent = this.app.workspace.getActiveFile()?.parent;
@@ -755,10 +980,27 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   studioFolder(): string {
-    const chosen = this.settings.studioFolder.trim();
-    if (chosen) return normalizePath(chosen);
+    const remembered = rememberedFolder(this.settings.studioFolder);
+    if (remembered !== null) return remembered ? normalizePath(remembered) : "";
     const parent = this.app.workspace.getActiveFile()?.parent;
     return parent && !parent.isRoot() ? parent.path : "";
+  }
+
+  /**
+   * The folder an existing Studio item is saved to: the one chosen when it was started here, else the folder
+   * for Studio files, else the user is asked; null when they back out.
+   */
+  private async itemFolder(artifactId: string, title: string): Promise<string | null> {
+    const job = this.tracker.jobFor(artifactId);
+    if (job) return job.folder;
+    if (rememberedFolder(this.settings.studioFolder) !== null) return this.studioFolder();
+    const choice = await chooseFolder(this.app, { title, folder: this.openFolder(), folderDesc: t("studio_save_folder_desc"), rememberDesc: t("studio_save_remember_desc") });
+    if (!choice) return null;
+    if (choice.remember) {
+      this.settings.studioFolder = folderSetting(choice.folder, false);
+      await this.saveSettings();
+    }
+    return choice.folder;
   }
 
   async artifacts(): Promise<Artifact[]> {
@@ -779,7 +1021,8 @@ export default class ExtendLMPlugin extends Plugin {
     }
     if (!map) return;
     const selected = map;
-    const folder = this.tracker.jobFor(selected.id)?.folder ?? this.studioFolder();
+    const folder = await this.itemFolder(selected.id, t("canvas_save"));
+    if (folder === null) return;
     const path = await this.withAccess(async () => this.tracker.saveCanvas(await this.target(notebook), selected, folder));
     new Notice(t("studio_saved", { title: selected.title, path }));
     const file = this.app.vault.getFileByPath(path);
@@ -808,15 +1051,20 @@ export default class ExtendLMPlugin extends Plugin {
     this.refreshViews("studio");
   }
 
-  /** Saves a finished Studio item into the vault now and returns the file's path. */
-  async saveArtifact(artifact: Artifact): Promise<string> {
+  /**
+   * Saves a finished Studio item into the vault now and returns the file's path; null when the user backs out
+   * of choosing its folder.
+   */
+  async saveArtifact(artifact: Artifact): Promise<string | null> {
     const notebook = await this.currentNotebook();
+    const folder = await this.itemFolder(artifact.id, t("studio_save"));
+    if (folder === null) return null;
     this.setActivity(t("studio_saving", { title: artifact.title }));
     try {
-      const path = await this.withAccess(async () => this.tracker.save(await this.target(notebook), artifact, this.tracker.jobFor(artifact.id)?.folder ?? this.studioFolder()));
+      const path = await this.withAccess(async () => this.tracker.save(await this.target(notebook), artifact, folder));
       // An item that was made elsewhere is remembered too, so it can be opened from the list later.
       if (!this.tracker.jobFor(artifact.id)) {
-        this.settings.jobs.push({ artifactId: artifact.id, notebookId: notebook.id, authUserId: notebook.authUserId, kind: artifact.kind, title: artifact.title, folder: "", status: "saved", path, startedAt: Date.now() });
+        this.settings.jobs.push({ artifactId: artifact.id, notebookId: notebook.id, authUserId: notebook.authUserId, kind: artifact.kind, title: artifact.title, folder, status: "saved", path, startedAt: Date.now() });
         await this.saveSettings();
         new Notice(t("studio_saved", { title: artifact.title, path }));
       }
@@ -889,6 +1137,8 @@ export default class ExtendLMPlugin extends Plugin {
     this.addCommand({ id: "sync-notes", name: t("notes_sync"), callback: () => void this.manageNotes("sync") });
     this.addCommand({ id: "restore-chat", name: t("command_restore_chat"), callback: () => void this.inChat((view) => view.restoreFromNotebook()) });
     this.addCommand({ id: "save-chat", name: t("command_save_chat"), callback: () => void this.inChat((view) => view.saveAsNote()) });
+    this.addCommand({ id: "import-sources", name: t("sources_import"), callback: () => void this.importSources() });
+    this.addCommand({ id: "save-notebook", name: t("command_save_notebook"), callback: () => void this.saveNotebook().catch((error: unknown) => this.report(error)) });
     const sendNote = (id: string, name: string, kind: SendKind): void => {
       this.addCommand({
         id,

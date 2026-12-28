@@ -35,7 +35,7 @@ export interface VaultFiles {
 const MAX_KEPT_JOBS = 100;
 
 /** JSON export supports both Studio maps and older notes that NotebookLM lists as artifacts. */
-const exportedMindMap = (bytes: ArrayBuffer) => {
+export const exportedMindMap = (bytes: ArrayBuffer) => {
   let tree: unknown;
   try {
     tree = JSON.parse(new TextDecoder().decode(bytes));

@@ -50,6 +50,14 @@ export interface NotebookNote {
   content: string;
 }
 
+/** A source's text as Gemini Notebook holds it. */
+export interface SourceText {
+  title: string;
+  content: string;
+  /** The web page or video it was added from. */
+  url?: string;
+}
+
 export interface AddedSource {
   sourceId: string;
   /** More ids when Gemini Notebook split the file into several sources. */
@@ -124,6 +132,8 @@ export const UPLOAD_EXTENSIONS: readonly string[] = [
 ];
 
 const PAGE_LIMIT = 200;
+// A source's text is read in pages of this size.
+const SOURCE_PAGE_BYTES = 1_048_576;
 // A conversation is read a page at a time, up to this many pages. The server also ends a page by its size.
 const CHAT_MAX_PAGES = 20;
 const MAX_PAGES = 50;
@@ -223,6 +233,24 @@ export class ExtendLMApi {
   async sources(target: NotebookTarget): Promise<NotebookSource[]> {
     const items = await this.pages("list_notebook_sources", this.targetArguments(target));
     return items.map((item) => ({ id: text(item.id), title: text(item.title), kind: item.item_kind === "note" ? "note" : "source", ready: item.source_status === "ready", failed: item.source_status === "failed" }));
+  }
+
+  /** A source's full text, as Markdown where Gemini Notebook has its structure. Never a partial text. */
+  async sourceText(target: NotebookTarget, id: string): Promise<SourceText> {
+    const args = { ...this.targetArguments(target), source_id: id, parse_markdown: true, max_content_bytes: SOURCE_PAGE_BYTES };
+    const cursors = new Set<string>();
+    let cursor = "";
+    let content = "";
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await this.client.callTool("get_notebook_source", cursor ? { ...args, cursor } : args);
+      if (typeof result.content !== "string" || !isRecord(result.source) || result.source.id !== id) throw new McpError("protocol", "Invalid notebook source");
+      content += result.content;
+      cursor = text(result.next_cursor);
+      if (!cursor) return { title: text(result.source.title), content, url: typeof result.source.url === "string" && result.source.url ? result.source.url : undefined };
+      if (cursors.has(cursor)) break;
+      cursors.add(cursor);
+    }
+    throw new McpError("protocol", "Incomplete notebook source");
   }
 
   /** Source titles by id, for naming an answer's citations and for knowing what is still there. */

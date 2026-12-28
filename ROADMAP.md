@@ -9,6 +9,7 @@ The order below is a proposal. Each item describes work in the Obsidian plugin. 
 - [x] Open linked vault files from chat citations and include links when inserting answers.
 - [x] Convert current and older NotebookLM mind maps into editable Obsidian Canvas files.
 - [x] Restore the latest conversation from NotebookLM, continue it from the sidebar, and save a conversation as Markdown.
+- [x] Save a whole notebook into the vault as a folder of notes, with the layout and re-save rules of the extension's Obsidian export.
 
 ## Next up
 

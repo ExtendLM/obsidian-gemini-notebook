@@ -8,7 +8,7 @@ import { t } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { describeError } from "../messages";
 import { notebookLabel } from "../settings";
-import { folderSetting } from "../chatTurns";
+import { folderSetting } from "../savedFolder";
 import { FolderSuggest } from "./fileSuggest";
 
 interface Row {
@@ -155,7 +155,7 @@ export class SettingsTab extends PluginSettingTab {
         build: (setting) =>
           setting.addText((text) => {
             text.setValue(plugin.settings.studioFolder).onChange(async (value) => {
-              plugin.settings.studioFolder = value.trim().replace(/^\/+|\/+$/g, "");
+              plugin.settings.studioFolder = folderSetting(value, true);
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);
@@ -168,6 +168,30 @@ export class SettingsTab extends PluginSettingTab {
           setting.addText((text) => {
             text.setValue(plugin.settings.chatFolder).onChange(async (value) => {
               plugin.settings.chatFolder = folderSetting(value, true);
+              await plugin.saveSettings();
+            });
+            new FolderSuggest(this.app, text.inputEl);
+          }),
+      },
+      {
+        name: t("settings_source_folder_name"),
+        desc: () => t("settings_source_folder_desc"),
+        build: (setting) =>
+          setting.addText((text) => {
+            text.setValue(plugin.settings.sourceFolder).onChange(async (value) => {
+              plugin.settings.sourceFolder = folderSetting(value, true);
+              await plugin.saveSettings();
+            });
+            new FolderSuggest(this.app, text.inputEl);
+          }),
+      },
+      {
+        name: t("settings_notebook_folder_name"),
+        desc: () => t("settings_notebook_folder_desc"),
+        build: (setting) =>
+          setting.addText((text) => {
+            text.setValue(plugin.settings.notebookFolder).onChange(async (value) => {
+              plugin.settings.notebookFolder = value.trim().replace(/^\/+|\/+$/g, "");
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);

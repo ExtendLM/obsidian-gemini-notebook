@@ -38,6 +38,7 @@ const TOOL_SCOPES = {
   delete_source: ["notebooks:read", "sources:read", "sources:write"],
   list_notebook_notes: ["notebooks:read", "notes:read"],
   get_notebook_note: ["notebooks:read", "notes:read"],
+  get_notebook_source: ["notebooks:read", "sources:read"],
   list_notebook_mind_maps: ["notebooks:read", "artifacts:read"],
   update_note: ["notebooks:read", "notes:read", "notes:write"],
   create_note: ["notebooks:read", "notes:write", "tasks:read", "tasks:write"],
@@ -62,7 +63,7 @@ const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "add_pdf_sourc
 const KEYLESS_TASKS = new Set(["ask_notebook", "export_artifact"]);
 const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "create_notebook", "prepare_pdf_source_upload", "prepare_epub_source_upload", "add_pdf_source", "add_epub_source", "list_notebook_artifacts", "export_artifact", "delete_artifact", ...Object.keys(GENERATORS), "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
 
-for (const name of ["get_notebook_note", "list_notebook_mind_maps", "get_last_notebook_chat"]) NEEDS_BROWSER.add(name);
+for (const name of ["get_notebook_note", "get_notebook_source", "list_notebook_mind_maps", "get_last_notebook_chat"]) NEEDS_BROWSER.add(name);
 const token = (prefix) => prefix + randomBytes(24).toString("base64url");
 const isLoopback = (url) => url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
 
@@ -165,6 +166,19 @@ export const startFakeServer = async (port = 0) => {
     if (name === "list_notebook_mind_maps") {
       const maps = (notebook(args)?.artifacts ?? []).filter((item) => item.kind === "mind_map");
       return toolOk({ items: maps.map((map) => ({ ...map, storage: "artifact" })) });
+    }
+    if (name === "get_notebook_source") {
+      // A note listed with the sources is read by its id too.
+      const listedNote = notebook(args)?.notes.find((candidate) => candidate.id === args.source_id);
+      const source = notebook(args)?.sources.find((candidate) => candidate.id === args.source_id) ?? listedNote;
+      if (!source) return toolError("source_not_found");
+      // A source that was not added as text has the text Gemini Notebook took from it.
+      const content = source.content ?? "Text of " + source.title + ".";
+      const offset = Number(args.cursor || 0);
+      const end = offset + (state.sourcePageSize || 1048576);
+      const result = { content: content.slice(offset, end), content_format: args.parse_markdown ? "markdown" : "text", source: { id: source.id, title: source.title, source_status: "ready", item_kind: "source", url: source.url ?? null } };
+      if (end < content.length) result.next_cursor = String(end);
+      return toolOk(result);
     }
     if (name === "get_notebook_note") {
       const note = notebook(args)?.notes.find((candidate) => candidate.id === args.note_id);

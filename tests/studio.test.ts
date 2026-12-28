@@ -106,6 +106,16 @@ describe("files as sources", () => {
   });
 });
 
+describe("a source's text", () => {
+  it("is read whole across pages, with where it came from", async () => {
+    server.state.notebooks["0"][0].sources.push({ id: "src-long", title: "Long page", content: "0123456789".repeat(5), url: "https://example.com/long" });
+    server.state.sourcePageSize = 16;
+    expect(await api.sourceText(research, "src-long")).toEqual({ title: "Long page", content: "0123456789".repeat(5), url: "https://example.com/long" });
+    expect(await api.sourceText(research, "src-1")).toEqual({ title: "Existing paper", content: "Text of Existing paper.", url: undefined });
+    await expect(api.sourceText(research, "missing")).rejects.toMatchObject({ detail: { code: "source_not_found" } });
+  });
+});
+
 describe("the conversation Gemini Notebook holds", () => {
   it("is read oldest first across pages, with its citations, and can be continued", async () => {
     expect(await api.lastChat(research, 30)).toEqual({ conversationId: undefined, turns: [] });

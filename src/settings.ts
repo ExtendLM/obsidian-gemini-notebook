@@ -1,3 +1,4 @@
+import { INCLUDE_ALL, type NotebookSaveRecords, type SaveInclude } from "./notebookSave";
 import type { StudioJob } from "./studio";
 import type { RecentMap, SentMap } from "./sync";
 
@@ -35,6 +36,14 @@ export interface PluginSettings {
   studioFolder: string;
   /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
   chatFolder: string;
+  /** Vault folder for sources saved as notes; empty asks every time, "/" is the vault's top folder. */
+  sourceFolder: string;
+  /** Vault folder that holds the notebooks saved whole, each in a folder of its own; empty is the vault's top folder. */
+  notebookFolder: string;
+  /** Which parts a saved notebook has, as chosen last. */
+  notebookInclude: SaveInclude;
+  /** What saving notebooks wrote, by folder, so saving again follows the items and leaves edited files alone. */
+  notebookSaves: NotebookSaveRecords;
   /** Which vault note became which source, by notebook. */
   sent: SentMap;
   /** Which vault note became which note in a notebook's notes list. */
@@ -56,6 +65,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   outputLanguage: "",
   studioFolder: "",
   chatFolder: "",
+  sourceFolder: "",
+  notebookFolder: "Gemini Notebook",
+  notebookInclude: INCLUDE_ALL,
+  notebookSaves: {},
   sent: {},
   sentNotes: {},
   recent: {},
@@ -74,6 +87,8 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   disabledSources: saved?.disabledSources ?? {},
   jobs: Array.isArray(saved?.jobs) ? saved.jobs : [],
   chats: saved?.chats ?? {},
+  notebookInclude: { ...INCLUDE_ALL, ...saved?.notebookInclude },
+  notebookSaves: saved?.notebookSaves ?? {},
 });
 
 /** The newest turns are kept; older ones make room. */

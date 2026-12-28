@@ -16,6 +16,16 @@ export interface SyncChoice {
   direction: SyncDirection;
 }
 
+/** The dialog's own words, when it lists something other than the notebook's notes. */
+export interface ImportWords {
+  title: string;
+  desc: string;
+  /** Said when nothing is selected. */
+  choose: string;
+  /** The line that counts the selection; {count} is filled in. */
+  selected: (count: number) => string;
+}
+
 class ImportModal extends Modal {
   constructor(
     app: App,
@@ -23,14 +33,15 @@ class ImportModal extends Modal {
     private notes: Pick<NotebookNote, "id" | "title">[],
     private folder: string,
     private finish: (choice: ImportChoice | null) => void,
+    private words: ImportWords = { title: t("notes_import"), desc: t("notes_import_desc", { notebook }), choose: t("notes_choose"), selected: (count) => t("notes_selected", { count }) },
   ) {
     super(app);
   }
 
   override onOpen(): void {
-    this.setTitle(t("notes_import"));
+    this.setTitle(this.words.title);
     const el = this.contentEl;
-    el.createEl("p", { text: t("notes_import_desc", { notebook: this.notebook }) });
+    el.createEl("p", { text: this.words.desc });
     new Setting(el).setName(t("generate_folder")).addText((input) => {
       input.setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
       new FolderSuggest(this.app, input.inputEl);
@@ -40,7 +51,7 @@ class ImportModal extends Modal {
     const controls = new Setting(el);
     const list = el.createDiv({ cls: "extendlm-note-list" });
     const footer = new Setting(el);
-    const update = (): void => { footer.setName(t("notes_selected", { count: selected.size })); };
+    const update = (): void => { footer.setName(this.words.selected(selected.size)); };
     const visible = () => this.notes.filter((note) => note.title.toLowerCase().includes(filter.value.trim().toLowerCase()));
     const render = (): void => {
       list.empty();
@@ -68,7 +79,7 @@ class ImportModal extends Modal {
     render();
     footer.addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()))
       .addButton((button) => button.setButtonText(t("notes_import_button")).setCta().onClick(() => {
-        if (!selected.size) return new Notice(t("notes_choose"));
+        if (!selected.size) return new Notice(this.words.choose);
         if (!validFolder(this.folder)) return new Notice(t("notes_bad_folder"));
         this.finish({ ids: [...selected], folder: this.folder });
         this.close();
@@ -134,8 +145,8 @@ class SyncModal extends Modal {
   }
 }
 
-export const chooseImports = (app: App, notebook: string, notes: Pick<NotebookNote, "id" | "title">[], folder: string): Promise<ImportChoice | null> =>
-  new Promise((resolve) => new ImportModal(app, notebook, notes, folder, resolve).open());
+export const chooseImports = (app: App, notebook: string, notes: Pick<NotebookNote, "id" | "title">[], folder: string, words?: ImportWords): Promise<ImportChoice | null> =>
+  new Promise((resolve) => new ImportModal(app, notebook, notes, folder, resolve, words).open());
 
 export const chooseSync = (app: App, notebook: string, changes: NoteChange[]): Promise<SyncChoice[]> =>
   new Promise((resolve) => new SyncModal(app, notebook, changes, resolve).open());

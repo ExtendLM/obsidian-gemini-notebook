@@ -6,7 +6,9 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
-import { chatMarkdown, folderSetting, rememberedFolder, sameChat, toSavedTurn } from "../src/chatTurns";
+import { chatMarkdown, sameChat, toSavedTurn } from "../src/chatTurns";
+import { itemDocument } from "../src/notebookSave";
+import { folderSetting, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
 import { isAllowedServerUrl } from "../src/mcp/http";
 import { codeChallenge, randomToken } from "../src/mcp/pkce";
@@ -59,7 +61,7 @@ describe("chat turns", () => {
     expect(chatMarkdown("Intro", [turns[0]], () => null)).toContain("[1] Meeting notes: Launch moves to March.");
   });
 
-  it("remembers the folder for saved chats, with the vault's top folder apart from 'ask every time'", () => {
+  it("remembers a folder for saved files, with the vault's top folder apart from 'not set'", () => {
     expect(rememberedFolder("")).toBeNull();
     expect(rememberedFolder("  ")).toBeNull();
     expect(rememberedFolder("/")).toBe("");
@@ -72,6 +74,12 @@ describe("chat turns", () => {
     expect(folderSetting(" / ", true)).toBe("/");
     expect(folderSetting("/Notes/", true)).toBe("Notes");
     expect(rememberedFolder(folderSetting("", false))).toBe("");
+  });
+
+  it("writes a source or a note as a vault note with its properties", () => {
+    expect(itemDocument({ id: "s1", kind: "source", title: "Web page", content: "Text.", url: "https://example.com" })).toBe('---\ntype: "notebooklm-source"\nnotebooklm_id: "s1"\nsource_url: "https://example.com"\n---\n# Web page\n\nText.\n');
+    // A text that brings its own heading gets no second one; a note has no address.
+    expect(itemDocument({ id: "n1", kind: "note", title: "Ideas", content: "# Ideas\n\nOne." }, "[[Index|Notebook]]")).toBe('---\ntype: "notebooklm-note"\nnotebooklm_id: "n1"\nnotebook: "[[Index|Notebook]]"\n---\n# Ideas\n\nOne.\n');
   });
 
   it("knows the conversation that is already on screen", () => {

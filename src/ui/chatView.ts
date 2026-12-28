@@ -2,7 +2,7 @@
 // rest of its height: the notebook's sources, a chat with it that can bring the open note and other files
 // along, and its Studio items.
 
-import { ItemView, MarkdownRenderer, MarkdownView, Notice, setIcon, setTooltip, TFile, type WorkspaceLeaf } from "obsidian";
+import { ItemView, MarkdownRenderer, MarkdownView, Notice, setIcon, TFile, type WorkspaceLeaf } from "obsidian";
 
 import { CHAT_VIEW_TYPE } from "../config";
 import { t, tCount } from "../i18n";
@@ -21,6 +21,8 @@ import { renderStatus } from "./statusPanel";
 import { StudioPanel } from "./studioPanel";
 
 const QUESTION_MAX_CHARS = 10_000;
+/** A note with one question and answer is named after the question, cut to this length. */
+const TURN_NOTE_NAME_CHARS = 80;
 const STATUS_CHECK_MS = 60_000;
 
 /** What a plugin change touched, so only that part of the sidebar reads the server again. */
@@ -53,6 +55,8 @@ export class ChatView extends ItemView {
   private notebookCaptionEl: HTMLElement | null = null;
   private notebookLabelEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
+  private footerEl: HTMLElement | null = null;
+  private saveNotebookEl: HTMLElement | null = null;
   private sourcesPanel: SourcesPanel | null = null;
   private studioPanel: StudioPanel | null = null;
   private tab: SidebarTab = "chat";
@@ -99,6 +103,10 @@ export class ChatView extends ItemView {
     const newNotebook = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("pick_notebook_new") } });
     setIcon(newNotebook, "plus");
     this.registerDomEvent(newNotebook, "click", () => void this.plugin.newNotebook().catch((error: unknown) => this.plugin.report(error)));
+    const saveNotebook = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("command_save_notebook") } });
+    this.saveNotebookEl = saveNotebook;
+    setIcon(saveNotebook, "folder-down");
+    this.registerDomEvent(saveNotebook, "click", () => void this.plugin.saveNotebook().catch((error: unknown) => this.plugin.report(error)));
 
     this.statusEl = root.createDiv({ cls: "extendlm-status" });
     this.tabsEl = root.createDiv({ cls: "extendlm-tabs", attr: { role: "tablist" } });
@@ -109,6 +117,7 @@ export class ChatView extends ItemView {
     this.feedEl = chatPane.createDiv({ cls: "extendlm-feed" });
 
     const footer = chatPane.createDiv({ cls: "extendlm-footer" });
+    this.footerEl = footer;
     this.chipsEl = footer.createDiv({ cls: "extendlm-chips" });
     const inputRow = footer.createDiv({ cls: "extendlm-input-row" });
     this.inputEl = inputRow.createEl("textarea", { cls: "extendlm-input", attr: { placeholder: t("chat_placeholder"), rows: "2", maxlength: String(QUESTION_MAX_CHARS) } });
@@ -156,6 +165,10 @@ export class ChatView extends ItemView {
     this.notebookLabelEl?.setText(notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("chat_choose_notebook"));
     // Without a notebook the button already says "Choose notebook".
     this.notebookCaptionEl?.toggleClass("is-hidden", !notebook);
+    // Without a notebook there is nothing to ask: the middle of the sidebar offers to select one.
+    this.footerEl?.toggleClass("is-hidden", !notebook);
+    this.saveNotebookEl?.toggle(notebook !== undefined);
+    if (this.turnCount === 0 && !this.abort) this.renderEmpty();
     this.renderStatus();
     // Without a notebook the chat is the default tab.
     if (!this.hasNotebook()) this.tab = "chat";
@@ -222,7 +235,7 @@ export class ChatView extends ItemView {
         button.addEventListener("click", work);
       };
       icon("history", t("command_restore_chat"), () => void this.restoreFromNotebook());
-      icon("save", t("command_save_chat"), () => void this.saveAsNote());
+      icon("save-all", t("command_save_chat"), () => void this.saveAsNote());
     }
   }
 
@@ -292,8 +305,12 @@ export class ChatView extends ItemView {
       new Notice(t("chat_save_none"));
       return;
     }
+    await this.saveTurns(this.turns);
+  }
+
+  private async saveTurns(turns: readonly SavedTurn[], name?: string): Promise<void> {
     try {
-      const path = await this.plugin.saveChat(this.turns);
+      const path = await this.plugin.saveChat(turns, name);
       if (path !== null) new Notice(t("chat_saved", { path }));
     } catch (error) {
       this.plugin.report(error);
@@ -335,6 +352,14 @@ export class ChatView extends ItemView {
     if (!this.feedEl) return;
     this.feedEl.empty();
     const empty = this.feedEl.createDiv({ cls: "extendlm-empty" });
+    if (!this.hasNotebook()) {
+      setIcon(empty.createDiv({ cls: "extendlm-empty-icon" }), "book-open");
+      empty.createDiv({ cls: "extendlm-empty-title", text: t("chat_no_notebook_title") });
+      empty.createDiv({ cls: "extendlm-muted", text: t("chat_no_notebook") });
+      const select = empty.createEl("button", { cls: "mod-cta extendlm-select-notebook", text: t("chat_select_notebook") });
+      select.addEventListener("click", () => void this.plugin.chooseNotebook().catch((error: unknown) => this.plugin.report(error)));
+      return;
+    }
     setIcon(empty.createDiv({ cls: "extendlm-empty-icon" }), "message-circle");
     empty.createDiv({ cls: "extendlm-empty-title", text: t("chat_empty_title") });
     empty.createDiv({ cls: "extendlm-muted", text: t("chat_empty") });
@@ -347,7 +372,10 @@ export class ChatView extends ItemView {
     this.turnCount++;
     const questionEl = feed.createDiv({ cls: "extendlm-bubble extendlm-question", text: question });
     const bodyEl = feed.createDiv({ cls: "extendlm-bubble extendlm-answer is-pending" });
-    const statusEl = bodyEl.createDiv({ cls: "extendlm-muted", text: t("chat_thinking") });
+    // A spinner beside the words, so a long wait reads as work in progress.
+    const waiting = bodyEl.createDiv({ cls: "extendlm-thinking" });
+    waiting.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+    const statusEl = waiting.createSpan({ cls: "extendlm-muted", text: t("chat_thinking") });
     feed.scrollTop = feed.scrollHeight;
     return { question, questionEl, bodyEl, statusEl };
   }
@@ -400,6 +428,9 @@ export class ChatView extends ItemView {
       });
       void this.insertIntoNote(sources.length ? turn.answer + "\n\n" + sources.join("\n") : turn.answer);
     });
+    // Only this question and its answer, in a note named after the question.
+    const save = actions.createEl("button", { text: t("chat_save_turn"), attr: { "aria-label": t("chat_save_turn_tip") } });
+    save.addEventListener("click", () => void this.saveTurns([turn], turn.question.replace(/\s+/g, " ").trim().slice(0, TURN_NOTE_NAME_CHARS)));
   }
 
   /** What went wrong, what to do, and a way to ask again. */
@@ -452,7 +483,8 @@ export class ChatView extends ItemView {
     include.createSpan({ cls: "extendlm-chip-label", text: note ? t("chat_include_note_named", { title: note.basename }) : t("chat_include_note") });
     include.toggleClass("is-on", on);
     include.setAttr("aria-pressed", String(on));
-    setTooltip(include, t("chat_include_note_hint"));
+    // What the switch does, as the browser's own tooltip: it shows on hover without any setup.
+    include.setAttr("title", t("chat_include_note_hint"));
     include.addEventListener("click", () => {
       this.plugin.settings.includeActiveNote = !this.plugin.settings.includeActiveNote;
       void this.plugin.saveSettings();

@@ -9,6 +9,7 @@ import { isSendable } from "../main";
 import type { NotebookSource } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
 import { pickVaultFile } from "./fileSuggest";
+import { SourceModal } from "./sourceModal";
 
 export class SourcesPanel {
   private active = false;
@@ -65,6 +66,9 @@ export class SourcesPanel {
     labelled("paperclip", t("sources_add_file"), t("sources_pick_file"), () => {
       void pickVaultFile(this.plugin.app, t("sources_pick_file"), isSendable).then((file) => (file ? this.plugin.sendFiles([file], "source") : undefined));
     });
+    const importSources = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("sources_import") } });
+    setIcon(importSources, "book-down");
+    importSources.addEventListener("click", () => void this.plugin.importSources());
     for (const action of ["import", "sync"] as const) {
       const label = t(action === "import" ? "notes_import" : "notes_sync");
       const button = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
@@ -74,6 +78,31 @@ export class SourcesPanel {
     const reload = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("common_refresh") } });
     setIcon(reload, "refresh-cw");
     reload.addEventListener("click", () => void this.load(true));
+  }
+
+  /**
+   * What a row offers besides its switch: reading the text, and saving it into the vault as a note. What came
+   * from this vault opens its own file instead, and needs no saving.
+   */
+  private renderRowActions(row: HTMLElement, source: NotebookSource): void {
+    const actions = row.createSpan({ cls: "extendlm-source-actions" });
+    const action = (icon: string, label: string, work: () => void): void => {
+      const button = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+      setIcon(button, icon);
+      button.addEventListener("click", (event) => {
+        // The row is a label for its switch: a click on a button is not a click on the switch.
+        event.preventDefault();
+        event.stopPropagation();
+        work();
+      });
+    };
+    const own = this.plugin.vaultFileOf(source.id);
+    if (own) {
+      action("file-symlink", t("source_open_file", { path: own.path }), () => void this.plugin.app.workspace.getLeaf("tab").openFile(own));
+      return;
+    }
+    action("eye", t("source_view"), () => new SourceModal(this.plugin.app, this.plugin, source).open());
+    action("file-down", t("source_save"), () => void this.plugin.saveSource(source).catch((error: unknown) => this.plugin.report(error)));
   }
 
   private canLoad(): boolean {
@@ -135,6 +164,7 @@ export class SourcesPanel {
       if (isNote) row.createSpan({ cls: "extendlm-badge", text: t("sources_note_badge"), attr: { "aria-label": t("sources_note_hint") } });
       else if (source.failed) row.createSpan({ cls: "extendlm-badge is-failed", text: t("sources_failed"), attr: { "aria-label": t("sources_failed_hint") } });
       else if (!source.ready) row.createSpan({ cls: "extendlm-badge", text: t("sources_processing") });
+      if (isNote || source.ready) this.renderRowActions(row, source);
     }
     body.createDiv({ cls: "extendlm-muted extendlm-list-hint", text: t("sources_toggle_hint") });
   }

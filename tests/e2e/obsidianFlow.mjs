@@ -111,7 +111,7 @@ try {
   `);
   assert.ok(loaded, "the plugin did not load");
   assert.equal(loaded.signedIn, false);
-  assert.equal(loaded.commands, 16);
+  assert.equal(loaded.commands, 18);
   step("plugin loads with its commands");
 
   const link = await inObsidian(`
@@ -130,20 +130,29 @@ try {
   step("sign in through the browser; tokens kept in secret storage only");
 
   const chosen = await inObsidian(`
-    const choosing = plugin.chooseNotebook();
+    await plugin.openChat();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    // Without a notebook the middle of the sidebar offers to select one, and there is no question box.
+    const select = await wait(() => view.querySelector(".extendlm-empty button.extendlm-select-notebook"));
+    const before = { button: select.innerText, footer: view.querySelector(".extendlm-footer").isShown() };
+    select.click();
     const accounts = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items : null; });
     const accountNames = accounts.map((item) => item.innerText);
     accounts[0].click();
     const notebooks = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length && items[0].innerText !== accountNames[0] ? items : null; });
     const notebookNames = notebooks.map((item) => item.innerText);
     notebooks.find((item) => item.innerText.includes("Journal")).click();
-    return { accountNames, notebookNames, saved: await choosing };
+    const saved = await wait(() => plugin.settings.notebook);
+    await wait(() => !view.querySelector(".extendlm-select-notebook"));
+    return { accountNames, notebookNames, saved, before, after: { button: !!view.querySelector(".extendlm-select-notebook"), footer: view.querySelector(".extendlm-footer").isShown(), empty: view.querySelector(".extendlm-empty-title")?.innerText } };
   `);
+  assert.deepEqual(chosen.before, { button: "Select notebook", footer: false });
+  assert.deepEqual(chosen.after, { button: false, footer: true, empty: "Ask your notebook" });
   assert.deepEqual(chosen.accountNames, ["first@example.com", "Google account 2"]);
   assert.equal(chosen.notebookNames.length, 4);
   assert.equal(chosen.notebookNames[0], "+ New notebook…");
   assert.deepEqual(chosen.saved, { id: "nb-journal", title: "Journal", emoji: "", authUserId: "0" });
-  step('choose the account and the notebook (account 0 kept as "0")');
+  step('select the notebook from the empty sidebar (account 0 kept as "0")');
 
   const sendCurrent = `
     clearNotices();
@@ -308,6 +317,177 @@ try {
   assert.deepEqual(canvas, { path: panels.job.path.replace(/\.md$/, ".canvas"), nodes: 4, edges: 3, original: panels.job.path });
   step("save a separate editable Canvas from an existing mind map");
 
+  // Items that were made in the browser have no folder yet: saving one asks, and a remembered folder serves the next.
+  const browserItems = [
+    { id: "art-browser-1", title: "Browser report", kind: "report", lifecycle: "ready", checks: 0 },
+    { id: "art-browser-2", title: "Second report", kind: "report", lifecycle: "ready", checks: 0 },
+  ];
+  server.state.notebooks["0"][1].artifacts.push(...browserItems);
+  const studioSave = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="studio"]').click();
+    plugin.refreshViews("studio");
+    const row = (title) => wait(() => [...view.querySelectorAll(".extendlm-artifact")].find((el) => el.innerText.includes(title)), 15000);
+    const saveDialog = () => wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const savedTo = (title) => wait(() => plugin.settings.jobs.find((job) => job.title === title && job.path)?.path, 15000);
+    // Backing out saves nothing.
+    (await row("Browser report")).querySelector('[aria-label="Save to vault"]').click();
+    let dialog = await saveDialog();
+    const shown = { title: dialog.querySelector(".modal-title").innerText, folder: dialog.querySelector('input[type="text"]').value };
+    press(dialog, "Cancel");
+    await sleep(600);
+    const backedOut = plugin.settings.jobs.filter((job) => job.title === "Browser report").length;
+    // A folder of one's own, remembered as the folder for Studio files.
+    (await row("Browser report")).querySelector('[aria-label="Save to vault"]').click();
+    dialog = await saveDialog();
+    const input = dialog.querySelector('input[type="text"]');
+    input.value = FOLDER + "/Studio";
+    input.dispatchEvent(new Event("input"));
+    dialog.querySelector(".checkbox-container").click();
+    press(dialog, "Save");
+    const first = await savedTo("Browser report");
+    const setting = plugin.settings.studioFolder;
+    // The next one goes there without a question.
+    (await row("Second report")).querySelector('[aria-label="Save to vault"]').click();
+    const second = await savedTo("Second report");
+    const asked = q(".modal").length;
+    const text = second ? await app.vault.adapter.read(second) : "";
+    // The later steps start from the folder of the open note again.
+    plugin.settings.studioFolder = "";
+    await plugin.saveSettings();
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return { shown, backedOut, first, setting, second, asked, text };
+  `);
+  server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !browserItems.includes(artifact));
+  assert.deepEqual(studioSave.shown, { title: "Save to vault", folder: FOLDER });
+  assert.deepEqual([studioSave.backedOut, studioSave.setting, studioSave.asked], [0, FOLDER + "/Studio", 0]);
+  assert.deepEqual([studioSave.first, studioSave.second], [FOLDER + "/Studio/Browser report.md", FOLDER + "/Studio/Second report.md"]);
+  assert.ok(studioSave.text.includes("Made by the fake server."));
+  step("an item made in the browser asks for its folder; a remembered folder serves the next one");
+
+  // The whole notebook as a folder of notes, laid out like the extension's export to Obsidian.
+  const savedNotebook = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const run = async (folder) => {
+      clearNotices();
+      view.querySelector('.extendlm-chat-header [aria-label="Save notebook to vault"]').click();
+      const dialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save notebook to vault"), 15000);
+      const shown = { folder: dialog.querySelector('input[type="text"]').value, parts: [...dialog.querySelectorAll(".setting-item-name")].map((el) => el.innerText).filter(Boolean) };
+      if (folder !== undefined) {
+        const input = dialog.querySelector('input[type="text"]');
+        input.value = folder;
+        input.dispatchEvent(new Event("input"));
+      }
+      press(dialog, "Save");
+      const summary = await wait(() => notices().find((text) => /^Saved “Journal” to/.test(text)), 60000);
+      // The index note opens in a tab of its own.
+      await wait(() => app.workspace.getActiveFile()?.basename === "Journal", 15000);
+      app.workspace.getLeaf(false).detach();
+      return { shown, summary };
+    };
+    const root = FOLDER + "/Saved/Journal";
+    const first = await run(FOLDER + "/Saved");
+    const files = app.vault.getFiles().filter((file) => file.path.startsWith(root + "/")).map((file) => file.path.slice(root.length + 1)).sort();
+    const index = await app.vault.adapter.read(root + "/Journal.md");
+    const chat = await app.vault.adapter.read(root + "/Chat/Chat.md");
+    // Saving again changes nothing; a file edited here is then left as it is.
+    const second = await run();
+    await app.vault.modify(app.vault.getFileByPath(root + "/Journal.md"), "My own index.");
+    const third = await run();
+    const kept = await app.vault.adapter.read(root + "/Journal.md");
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    clearNotices();
+    return { first, files, index, chat, second, third: third.summary, kept, setting: plugin.settings.notebookFolder };
+  `);
+  assert.deepEqual(savedNotebook.first.shown, { folder: "Gemini Notebook", parts: ["Save to folder", "Sources", "Notes", "Studio", "Media files", "Chat"] });
+  assert.match(savedNotebook.first.summary, /^Saved “Journal” to ExtendLM plugin test\/Saved\/Journal: [1-9]\d* new, 0 updated, 0 unchanged\.\n\d+ items? came from this vault/);
+  assert.ok(savedNotebook.files.includes("Journal.md") && savedNotebook.files.includes("Chat/Chat.md") && savedNotebook.files.some((path) => /^Studio\/.+\.md$/.test(path)), "the saved notebook lacks its index, chat or Studio note: " + savedNotebook.files.join(", "));
+  assert.ok(!savedNotebook.files.some((path) => path.startsWith("Sources/Alpha")), "a note sent from this vault was copied instead of linked");
+  assert.match(savedNotebook.index, /^---\ntype: "notebooklm-notebook"\nnotebooklm_id: "nb-journal"\nnotebooklm_url: "https:\/\/notebooklm\.google\.com\/notebook\/nb-journal"\n---\n# Journal\n\n## Sources\n\n/);
+  assert.ok(savedNotebook.index.includes("- [[" + FOLDER + "/Alpha|") && savedNotebook.index.includes("## Studio") && savedNotebook.index.includes("- [[" + FOLDER + "/Saved/Journal/Chat/Chat|Chat]]"), "the index lacks its links: " + savedNotebook.index);
+  assert.match(savedNotebook.chat, /type: "notebooklm-chat"[\s\S]*# Chat: Journal\n\n> \[!question\]\n> /);
+  assert.equal(savedNotebook.second.shown.folder, FOLDER + "/Saved");
+  assert.match(savedNotebook.second.summary, /: 0 new, 0 updated, [1-9]\d* unchanged\./);
+  assert.match(savedNotebook.third, /1 file was edited in Obsidian and left as it is\./);
+  assert.deepEqual([savedNotebook.kept, savedNotebook.setting], ["My own index.", FOLDER + "/Saved"]);
+  step("save the whole notebook as a folder of notes; saving again follows the rules");
+
+  // A source's own icons: read its text and save it as a note. What came from this vault opens its file.
+  const webSource = { id: "src-web", title: "Web page", content: "# Web page\n\nText from the web.", url: "https://example.com/page" };
+  journal().push(webSource);
+  const sourceRow = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="sources"]').click();
+    (await wait(() => view.querySelector('.extendlm-tabs-actions [aria-label="Refresh"]'))).click();
+    const web = await wait(() => [...view.querySelectorAll(".extendlm-source")].find((el) => el.querySelector(".extendlm-source-title")?.innerText === "Web page"), 15000);
+    const labelsOf = (row) => [...row.querySelectorAll(".extendlm-source-actions button")].map((button) => button.getAttribute("aria-label"));
+    const own = [...view.querySelectorAll(".extendlm-source")].map(labelsOf).find((labels) => labels.some((label) => label.startsWith("Open “")));
+    const box = web.querySelector('input[type="checkbox"]');
+    const checked = box.checked;
+    web.querySelector('[aria-label="View text"]').click();
+    const modal = await wait(() => q(".modal.extendlm-source-modal").find((m) => m.querySelector(".extendlm-source-text")), 15000);
+    const shown = { title: modal.querySelector(".modal-title").innerText, text: modal.querySelector(".extendlm-source-text").innerText.replace(/\\n+/g, " | "), link: modal.querySelector(".extendlm-source-modal-actions a")?.getAttribute("href"), switchKept: box.checked === checked };
+    // Saving from the dialog asks for the folder, then closes the dialog and opens the note.
+    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Save to vault as a note").click();
+    const dialog = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
+    const input = dialog.querySelector('input[type="text"]');
+    const offered = input.value;
+    input.value = FOLDER + "/Sources";
+    input.dispatchEvent(new Event("input"));
+    [...dialog.querySelectorAll("button")].find((button) => button.innerText === "Save").click();
+    const file = await wait(() => app.workspace.getActiveFile()?.path === FOLDER + "/Sources/Web page.md" && app.workspace.getActiveFile(), 15000);
+    const text = file ? await app.vault.read(file) : "";
+    await wait(() => q(".modal.extendlm-source-modal").length === 0, 5000);
+    const closed = q(".modal.extendlm-source-modal").length === 0;
+    app.workspace.getLeaf(false).detach();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder };
+  `);
+  journal().splice(journal().indexOf(webSource), 1);
+  assert.deepEqual(sourceRow.labels, ["View text", "Save to vault as a note"]);
+  assert.ok(sourceRow.own && sourceRow.own.length === 1 && sourceRow.own[0].startsWith("Open “" + FOLDER + "/"), "a source from this vault does not open its file: " + JSON.stringify(sourceRow.own));
+  assert.deepEqual(sourceRow.shown, { title: "Web page", text: "Web page | Text from the web.", link: "https://example.com/page", switchKept: true });
+  assert.deepEqual([sourceRow.offered, sourceRow.path, sourceRow.closed, sourceRow.setting], [FOLDER, FOLDER + "/Sources/Web page.md", true, ""]);
+  assert.equal(sourceRow.text, '---\ntype: "notebooklm-source"\nnotebooklm_id: "src-web"\nsource_url: "https://example.com/page"\n---\n# Web page\n\nText from the web.\n');
+  step("a source's icons show its text and save it as a note; a source from this vault opens its file");
+
+  // Several sources at once: the chosen ones become notes, and one the folder already holds is left as it is.
+  const secondSource = { id: "src-web-2", title: "Second page", content: "More from the web." };
+  journal().push(webSource, secondSource);
+  const importedSources = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="sources"]').click();
+    (await wait(() => view.querySelector('.extendlm-tabs-actions [aria-label="Import sources as notes"]'))).click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
+    const rows = [...modal.querySelectorAll(".extendlm-import-row")];
+    const offered = rows.map((row) => row.innerText.trim());
+    for (const row of rows) if (["Web page", "Second page"].includes(row.innerText.trim())) row.querySelector("input").click();
+    const input = modal.querySelector('input[type="text"]');
+    input.value = FOLDER + "/Sources";
+    input.dispatchEvent(new Event("input"));
+    const counted = [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).find((text) => text.startsWith("Selected"));
+    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Import").click();
+    const summary = await wait(() => notices().find((text) => /^Imported /.test(text)), 30000);
+    const files = app.vault.getFiles().filter((file) => file.path.startsWith(FOLDER + "/Sources/")).map((file) => file.name).sort();
+    const text = await app.vault.adapter.read(FOLDER + "/Sources/Second page.md");
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return { offered, counted, summary, files, text };
+  `);
+  for (const source of [webSource, secondSource]) journal().splice(journal().indexOf(source), 1);
+  assert.ok(importedSources.offered.includes("Web page") && importedSources.offered.includes("Second page") && !importedSources.offered.includes("Alpha"), "the dialog offers the wrong sources: " + importedSources.offered.join(", "));
+  assert.equal(importedSources.counted, "Selected sources · 2");
+  assert.equal(importedSources.summary, "Imported 1 source into " + FOLDER + "/Sources.\n1 source is already in that folder and was left as it is.");
+  assert.deepEqual(importedSources.files, ["Second page.md", "Web page.md"]);
+  assert.equal(importedSources.text, '---\ntype: "notebooklm-source"\nnotebooklm_id: "src-web-2"\n---\n# Second page\n\nMore from the web.\n');
+  step("import several sources as notes; one already in the folder is left as it is");
+
   const oldIds = journal().map((source) => source.id);
   const attachments = await inObsidian(`
     const files = [note("Alpha"), note("Beta")];
@@ -430,13 +610,20 @@ try {
     const second = await savedNote(file ? file.path : null);
     const asked = q(".modal").length;
     app.workspace.getLeaf(false).detach();
+    // One question and its answer on their own, in a note named after the question.
+    [...view.querySelector(".extendlm-answer-actions").querySelectorAll("button")].find((button) => button.innerText === "Save as note").click();
+    const single = await wait(() => { const active = app.workspace.getActiveFile(); return active && active.basename.startsWith("Asked in the browser") && active; }, 15000);
+    const singleText = single ? await app.vault.read(single) : "";
+    app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
-    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked };
+    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText };
   `);
   assert.deepEqual([replaced.offered, replaced.backedOut], [FOLDER, { saved: 0, setting: "", active: "Alpha" }]);
   assert.deepEqual([replaced.setting, replaced.asked], [FOLDER + "/Chats", 0]);
   assert.match(replaced.second, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2} .+\.md$/);
   assert.notEqual(replaced.second, replaced.path);
+  assert.equal(replaced.single, FOLDER + "/Chats/Asked in the browser.md");
+  assert.ok(replaced.singleText.includes("> [!question]\n> Asked in the browser?") && (replaced.singleText.match(/\[!question\]/g) || []).length === 1, "the note of one answer has more or less than that answer: " + replaced.singleText.slice(0, 300));
   assert.equal(replaced.afterCancel, 3);
   assert.equal(replaced.afterReplace, "Asked later in the browser?");
   assert.match(replaced.path, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2}\.md$/);
@@ -495,8 +682,8 @@ try {
     app.setting.close();
     return names;
   `);
-  assert.equal(settings.length, 11);
-  assert.ok(settings.includes("Folder for saved chats"));
+  assert.equal(settings.length, 13);
+  assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
   step("settings tab lists its rows");
 

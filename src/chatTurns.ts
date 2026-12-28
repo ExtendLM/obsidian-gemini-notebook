@@ -60,20 +60,6 @@ export const chatMarkdown = (intro: string, turns: readonly SavedTurn[], linkFor
   return parts.join("\n\n") + "\n";
 };
 
-/** How the setting for saved chats writes the vault's top folder; empty there means "ask every time". */
-const TOP_FOLDER = "/";
-
-const trimFolder = (value: string): string => value.trim().replace(/^\/+|\/+$/g, "");
-
-/** The folder chats are saved to without asking, from its setting: null asks, "" is the vault's top folder. */
-export const rememberedFolder = (setting: string): string | null => (setting.trim() ? trimFolder(setting) : null);
-
-/** What the setting holds for a folder as it was typed or chosen; `ask` is what an empty one means. */
-export const folderSetting = (folder: string, ask: boolean): string => {
-  if (!folder.trim()) return ask ? "" : TOP_FOLDER;
-  return trimFolder(folder) || TOP_FOLDER;
-};
-
 /** Whether the sidebar already shows this conversation from Gemini Notebook. */
 export const sameChat = (shown: { conversationId: string | undefined; turns: readonly SavedTurn[] }, loaded: { conversationId: string | undefined; turns: readonly SavedTurn[] }): boolean =>
   shown.conversationId !== undefined &&
