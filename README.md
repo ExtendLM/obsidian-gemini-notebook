@@ -1,8 +1,8 @@
 # Obsidian plugin for Gemini Notebook (NotebookLM)
 
-**ExtendLM for Gemini Notebook** sends notes and files from your vault to Gemini Notebook (NotebookLM), lets you
-ask your notebooks about them, and makes and saves Studio items (audio overviews, reports, mind maps and more),
-without leaving Obsidian.
+**Gemini Notebook (NotebookLM) - ExtendLM** sends notes and files from your vault to your notebooks, lets you ask
+them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without
+leaving Obsidian.
 
 **[Get the ExtendLM extension from the Chrome Web Store](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm)**
 
@@ -123,9 +123,9 @@ A whole notebook saved into the vault, with its index note open:
       open, make sure you are signed in to both ExtendLM and Gemini Notebook, and reload the page.
 
    The [setup guide](https://extendlm.com/support/mcp) covers the same steps in more detail.
-3. In Obsidian, open **Settings → ExtendLM for Gemini Notebook** and select **Sign in**. Your browser opens a page
-   that asks you to approve access. If a different browser opens, select **Copy link** and open the link in the
-   browser that has ExtendLM.
+3. In Obsidian, open **Settings → Gemini Notebook (NotebookLM) - ExtendLM** and select **Sign in**. Your browser
+   opens a page that asks you to approve access. If a different browser opens, select **Copy link** and open the
+   link in the browser that has ExtendLM.
 4. Select **Choose** next to **Notebook**, or run **Choose notebook** from the command palette.
 
 ## Syncing notes

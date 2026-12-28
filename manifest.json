@@ -1,6 +1,6 @@
 {
   "id": "extendlm",
-  "name": "ExtendLM for Gemini Notebook",
+  "name": "Gemini Notebook (NotebookLM) - ExtendLM",
   "version": "0.1.0",
   "minAppVersion": "1.11.4",
   "description": "Send notes and files to Gemini Notebook (NotebookLM), ask your notebooks, and generate and save Studio items. Requires the ExtendLM browser extension.",

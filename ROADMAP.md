@@ -1,4 +1,4 @@
-# ExtendLM for Gemini Notebook · Obsidian roadmap
+# Gemini Notebook (NotebookLM) - ExtendLM · Obsidian roadmap
 
 The order below is a proposal. Each item describes work in the Obsidian plugin. Some features already exist in the browser extension. Availability can depend on the installed extension and the selected Google account.
 

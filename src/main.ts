@@ -1,4 +1,4 @@
-// ExtendLM for Gemini Notebook: sends notes and files to a notebook, asks it questions, and makes and saves
+// Gemini Notebook (NotebookLM) - ExtendLM: sends notes and files to a notebook, asks it questions, and makes and saves
 // its Studio items, through the ExtendLM MCP server and the ExtendLM extension in the user's browser. This
 // file holds the plugin's state and actions; the windows are in ui/, the server calls in mcp/.
 
