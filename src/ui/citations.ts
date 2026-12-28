@@ -29,13 +29,22 @@ export const linkCitationMarkers = (
     const text = node.nodeValue ?? "";
     const fragment = doc.createDocumentFragment();
     let consumed = 0;
-    for (const match of text.matchAll(/\[(\d+)\]/g)) {
-      const ref = references.get(Number(match[1]));
-      const file = ref?.files[0];
-      if (!ref || !file) continue;
+    // One number in brackets, or several: Gemini Notebook also writes "[1, 2]".
+    for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+      const numbers = match[1].split(",").map((part) => Number(part.trim()));
+      if (!numbers.some((number) => references.get(number)?.files[0])) continue;
       fragment.append(text.slice(consumed, match.index));
-      const button = fragment.createEl("button", { cls: "extendlm-cite-link", text: match[0], attr: { "aria-label": file.path } });
-      button.addEventListener("click", () => open(file, ref.quote));
+      // Each number becomes its own marker, so each opens its own file; one without a vault file stays text.
+      for (const number of numbers) {
+        const ref = references.get(number);
+        const file = ref?.files[0];
+        if (!ref || !file) {
+          fragment.append("[" + number + "]");
+          continue;
+        }
+        const button = fragment.createEl("button", { cls: "extendlm-cite-link", text: "[" + number + "]", attr: { "aria-label": file.path } });
+        button.addEventListener("click", () => open(file, ref.quote));
+      }
       consumed = match.index + match[0].length;
     }
     if (consumed) {

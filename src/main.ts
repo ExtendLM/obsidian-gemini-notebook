@@ -8,7 +8,7 @@ import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
 import { LinkedNotes } from "./linkedNotes";
 import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
-import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget } from "./mcp/api";
+import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -256,8 +256,26 @@ export default class ExtendLMPlugin extends Plugin {
         if (await this.signIn(error.detail.scope ?? SCOPES, this.session.clientId())) return work();
         throw new McpError("cancelled", "Access was not approved");
       }
+      // A notebook that was deleted in Gemini Notebook answers like a broken reply. Say what really happened.
+      if (error.kind === "tool" && (error.detail.code === "notebooklm_response_invalid" || error.detail.code === "notebooklm_unavailable") && (await this.notebookIsGone())) {
+        const gone = new McpError("tool", "notebook_not_found", { code: "notebook_not_found" });
+        this.noteProblem(gone);
+        throw gone;
+      }
       this.noteProblem(error);
       throw error;
+    }
+  }
+
+  /** Whether the chosen notebook is missing from its account's list. False when that cannot be found out. */
+  private async notebookIsGone(): Promise<boolean> {
+    const notebook = this.settings.notebook;
+    if (!notebook) return false;
+    try {
+      const account = (await this.accounts(true)).find((candidate) => candidate.authUserId === notebook.authUserId);
+      return account ? !(await this.api.notebooks(account)).some((candidate) => candidate.id === notebook.id) : false;
+    } catch {
+      return false;
     }
   }
 
@@ -390,7 +408,7 @@ export default class ExtendLMPlugin extends Plugin {
         await this.saveSettings();
       }
     }
-    return sources.filter((source) => source.ready && this.isSourceEnabled(source.id)).map((source) => source.id);
+    return usableSourceIds(sources, (id) => this.isSourceEnabled(id));
   }
 
   /** Review before writing. Bind every call to the notebook shown in the dialog, even if the user switches. */

@@ -251,7 +251,8 @@ export const startFakeServer = async (port = 0) => {
     const target = notebook(args);
     if (!target) return { failed: "notebook_not_found" };
     if (GENERATORS[name]) {
-      const ready = new Set([...target.sources, ...target.notes].map((item) => item.id));
+      // Like the real server: only sources can be named, a note's id is not found.
+      const ready = new Set(target.sources.map((item) => item.id));
       if (args.source_ids.some((id) => !ready.has(id))) return { failed: "source_not_found" };
       const artifact = { id: "art-" + nextId++, title: GENERATORS[name].kind.replace("_", " ") + " " + nextId, kind: GENERATORS[name].kind, lifecycle: "generating", checks: 0, request: args };
       target.artifacts.push(artifact);
@@ -299,7 +300,8 @@ export const startFakeServer = async (port = 0) => {
       target.sources.push(source);
       return { result: toolOk({ notebook_id: target.id, resource_id: args.resource_id, filename: upload.filename, source_id: source.id, status: "added" }) };
     }
-    const known = new Set([...target.sources, ...target.notes].map((item) => item.id));
+    // Like the real server: only sources can be named, a note's id is not found.
+    const known = new Set(target.sources.map((item) => item.id));
     if (args.source_ids && args.source_ids.some((id) => !known.has(id))) return { failed: "source_not_found" };
     const first = target.sources.find((source) => !args.source_ids || args.source_ids.includes(source.id));
     const answer = "Answer to: " + args.question + (first ? " [1]" : "") + ". It rests on the notebook.";

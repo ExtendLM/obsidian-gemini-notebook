@@ -283,7 +283,8 @@ try {
   assert.equal(panels.status, "Connected to your browser");
   assert.equal(panels.sources.length, 3);
   assert.ok(panels.sources.some((row) => row.endsWith("Note")), "the note is not marked in the source list");
-  assert.equal(server.state.questions[2].source_ids.length, 2);
+  // Two sources and a note are listed and one source is off: only the other source is named, never the note.
+  assert.equal(server.state.questions[2].source_ids.length, 1);
   assert.match(panels.pendingText, /1 Studio item is being made/);
   assert.equal(panels.job.status, "saved");
   assert.match(panels.job.path, /^ExtendLM plugin test\/.+\.md$/);

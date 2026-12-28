@@ -442,7 +442,8 @@ export class ChatView extends ItemView {
         citations: [...result.answer.citations]
           .sort((a, b) => a.number - b.number)
           .map((citation) => {
-            const quote = citation.text?.trim() ?? "";
+            // The quote of a note with properties begins with the rule Gemini Notebook draws for them: start at the words.
+            const quote = (citation.text ?? "").replace(/^\s*(?:[-_=*]{3,}\s*)+/, "").trim();
             return {
               number: citation.number,
               sourceIds: citation.sourceIds.map((id) => citationId(this.plugin.settings.sent, result.notebookId, id)),

@@ -280,6 +280,17 @@ button.extendlm-tab.is-active {
   font-size: var(--font-ui-small);
 }
 
+/* Keeps a note's title in line with the titles of the sources above it, which have a switch. */
+.extendlm-source-no-switch {
+  flex: none;
+  width: var(--checkbox-size);
+  margin-inline-end: var(--size-4-2);
+}
+
+.extendlm-badge.is-failed {
+  color: var(--text-error);
+}
+
 .extendlm-source-title {
   flex: 1;
   min-width: 0;

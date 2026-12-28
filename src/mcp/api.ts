@@ -30,9 +30,19 @@ export interface NotebookTarget {
 export interface NotebookSource {
   id: string;
   title: string;
+  /** Gemini Notebook lists a notebook's notes with its sources; a note is not a source. */
   kind: "source" | "note";
   ready: boolean;
+  /** Gemini Notebook could not process it; it stays in the list but is never ready. */
+  failed: boolean;
 }
+
+/**
+ * The ids a question or a Studio item may name: real sources that are ready and switched on. A note's id
+ * is refused as a source ("source_not_found"), so the notes in the list are never among them.
+ */
+export const usableSourceIds = (sources: readonly NotebookSource[], isOn: (id: string) => boolean): string[] =>
+  sources.filter((source) => source.kind === "source" && source.ready && isOn(source.id)).map((source) => source.id);
 
 export interface NotebookNote {
   id: string;
@@ -184,7 +194,7 @@ export class ExtendLMApi {
   /** The notebook's source list, in Gemini Notebook's order. */
   async sources(target: NotebookTarget): Promise<NotebookSource[]> {
     const items = await this.pages("list_notebook_sources", this.targetArguments(target));
-    return items.map((item) => ({ id: text(item.id), title: text(item.title), kind: item.item_kind === "note" ? "note" : "source", ready: item.source_status === "ready" }));
+    return items.map((item) => ({ id: text(item.id), title: text(item.title), kind: item.item_kind === "note" ? "note" : "source", ready: item.source_status === "ready", failed: item.source_status === "failed" }));
   }
 
   /** Source titles by id, for naming an answer's citations and for knowing what is still there. */

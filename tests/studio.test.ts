@@ -100,8 +100,8 @@ describe("files as sources", () => {
   it("lists sources and notes with their kind", async () => {
     const noteId = await api.createNote(research, "A note", "text");
     expect(await api.sources(research)).toEqual([
-      { id: "src-1", title: "Existing paper", kind: "source", ready: true },
-      { id: noteId, title: "A note", kind: "note", ready: true },
+      { id: "src-1", title: "Existing paper", kind: "source", ready: true, failed: false },
+      { id: noteId, title: "A note", kind: "note", ready: true, failed: false },
     ]);
   });
 });

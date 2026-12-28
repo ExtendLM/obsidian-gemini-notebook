@@ -6,9 +6,26 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
+import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
 import { isAllowedServerUrl } from "../src/mcp/http";
 import { codeChallenge, randomToken } from "../src/mcp/pkce";
 import { sseDataPayloads } from "../src/mcp/sse";
+
+describe("sources a question may name", () => {
+  const list: NotebookSource[] = [
+    { id: "s1", title: "Ready", kind: "source", ready: true, failed: false },
+    { id: "s2", title: "Switched off", kind: "source", ready: true, failed: false },
+    { id: "s3", title: "Being processed", kind: "source", ready: false, failed: false },
+    { id: "s4", title: "Failed", kind: "source", ready: false, failed: true },
+    { id: "n1", title: "A note", kind: "note", ready: true, failed: false },
+  ];
+
+  it("names ready sources that are switched on, and never a note", () => {
+    expect(usableSourceIds(list, (id) => id !== "s2")).toEqual(["s1"]);
+    expect(usableSourceIds(list, () => true)).toEqual(["s1", "s2"]);
+    expect(usableSourceIds([list[4]], () => true)).toEqual([]);
+  });
+});
 
 describe("event streams", () => {
   it("reads data payloads and skips comments", () => {

@@ -25,7 +25,7 @@ whether your browser is connected. Below are three tabs, each using the sidebar'
 **Chat** and **Studio**. Their actions are labelled buttons: **Send note** and **Add file** on the Sources tab, one
 button per kind of item on the Studio tab, and **@ File** next to the question box.
 
-![The sidebar next to a note, on the Chat tab: a question and its answer with citations](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
+![The sidebar next to a note, on the Chat tab: a question and its answer with citations](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
 
 - **Send notes and files as sources.** The current note, a selection, several files, or a folder's notes. Each
   becomes one source.
@@ -68,11 +68,11 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
 
 Sending a note from the file menu, with the Sources tab open in the sidebar:
 
-![A file's menu with "Send to Gemini Notebook as a source" and "as a note"](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/send-menu.png)
+![A file's menu with "Send to Gemini Notebook as a source" and "as a note"](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/send-menu.png)
 
 The Studio tab, and the dialog one of its buttons opens:
 
-![The dialog for a new Studio item: what to make, its options, instructions, language and folder](https://raw.githubusercontent.com/extendLM/obsidian-gemini-notebook/main/docs/screenshots/generate.png)
+![The dialog for a new Studio item: what to make, its options, instructions, language and folder](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/generate.png)
 - **English, German, Spanish, French and Chinese (Simplified)**, following Obsidian's language.
 
 ## Set up

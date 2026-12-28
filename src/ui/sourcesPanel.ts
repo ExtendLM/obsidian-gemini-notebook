@@ -119,13 +119,22 @@ export class SourcesPanel {
       return;
     }
     for (const source of this.sources) {
-      const row = body.createEl("label", { cls: "extendlm-source" });
-      const box = row.createEl("input", { type: "checkbox" });
-      box.checked = this.plugin.isSourceEnabled(source.id);
-      box.addEventListener("change", () => void this.plugin.setSourceEnabled(source.id, box.checked));
+      // Gemini Notebook lists notes here too, but answers and Studio items never use a note: it gets no switch.
+      const isNote = source.kind === "note";
+      const row = body.createEl(isNote ? "div" : "label", { cls: "extendlm-source" });
+      if (isNote) {
+        row.createSpan({ cls: "extendlm-source-no-switch" });
+      } else {
+        const box = row.createEl("input", { type: "checkbox" });
+        // A source that failed or is still being processed cannot be used: its switch is locked and empty.
+        box.checked = source.ready && this.plugin.isSourceEnabled(source.id);
+        box.disabled = !source.ready;
+        box.addEventListener("change", () => void this.plugin.setSourceEnabled(source.id, box.checked));
+      }
       row.createSpan({ cls: "extendlm-source-title", text: source.title || t("notebook_untitled") });
-      if (source.kind === "note") row.createSpan({ cls: "extendlm-badge", text: t("sources_note_badge") });
-      if (!source.ready) row.createSpan({ cls: "extendlm-badge", text: t("sources_processing") });
+      if (isNote) row.createSpan({ cls: "extendlm-badge", text: t("sources_note_badge"), attr: { "aria-label": t("sources_note_hint") } });
+      else if (source.failed) row.createSpan({ cls: "extendlm-badge is-failed", text: t("sources_failed"), attr: { "aria-label": t("sources_failed_hint") } });
+      else if (!source.ready) row.createSpan({ cls: "extendlm-badge", text: t("sources_processing") });
     }
     body.createDiv({ cls: "extendlm-muted extendlm-list-hint", text: t("sources_toggle_hint") });
   }
