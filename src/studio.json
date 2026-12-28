@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "kinds": {
+    "audio": {
+      "options": [
+        { "key": "format", "values": ["deep_dive", "brief", "immersive"] },
+        { "key": "length", "values": ["default", "short", "long"], "sentWhen": {"format": ["deep_dive", "brief"]}, "shownWhen": {"format": ["deep_dive"]}, "valueWhen": {"long": {"format": ["deep_dive"], "language": ["en"]}} },
+        { "key": "duration_minutes", "values": ["5", "10", "20", "30", "40"], "numeric": true, "sentWhen": {"format": ["immersive"]} }
+      ]
+    },
+    "video": {
+      "options": [
+        { "key": "format", "values": ["explainer", "vertical"] },
+        { "key": "visual_style", "values": ["auto_select", "custom", "classic", "whiteboard", "kawaii", "anime", "watercolor", "retro_print", "heritage", "paper_craft"], "sentWhen": {"format": ["explainer"]} },
+        { "key": "custom_visual_style", "type": "text", "values": [], "maxLength": 4000, "sentWhen": {"format": ["explainer"], "visual_style": ["custom"]} },
+        { "key": "review", "type": "toggle", "values": ["false"], "label": "studio_option_review_notes", "desc": "studio_option_review_notes_desc" }
+      ]
+    },
+    "report": {
+      "options": [
+        { "key": "format", "values": ["notebooks_artifact_type_briefing_doc", "notebooks_artifact_type_study_guide", "notebooks_artifact_type_blog_post", "notebooks_artifact_type_create_your_own"] }
+      ]
+    },
+    "quiz": {
+      "options": [
+        { "key": "count", "values": ["standard", "fewer", "more"], "label": "studio_option_count_questions" },
+        { "key": "difficulty", "values": ["medium", "easy", "hard"] },
+        { "key": "include_images", "type": "toggle", "values": ["true"], "desc": "studio_option_include_images_desc" },
+        { "key": "question_types", "type": "several", "values": ["multiple_choice", "multiple_select", "fill_in_blank", "short_answer"], "defaults": ["multiple_choice", "multiple_select"] }
+      ]
+    },
+    "flashcards": {
+      "options": [
+        { "key": "count", "values": ["standard", "fewer", "more"], "label": "studio_option_count_cards" },
+        { "key": "difficulty", "values": ["medium", "easy", "hard"] }
+      ]
+    },
+    "mind_map": { "options": [] },
+    "slide_deck": {
+      "options": [
+        { "key": "format", "values": ["detailed_deck", "presenter_slides"] },
+        { "key": "length", "values": ["default", "short"] },
+        { "key": "review", "type": "toggle", "values": ["false"], "label": "studio_option_review_outline", "desc": "studio_option_review_outline_desc" }
+      ]
+    },
+    "infographic": {
+      "options": [
+        { "key": "orientation", "values": ["landscape", "portrait", "square"] },
+        { "key": "visual_style", "values": ["auto_select", "sketch_note", "bento_grid", "editorial", "professional", "instructional", "bricks", "clay", "anime", "kawaii", "scientific"] },
+        { "key": "detail_level", "values": ["standard", "concise", "detailed"] }
+      ]
+    }
+  }
+}

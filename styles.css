@@ -665,3 +665,50 @@ button.extendlm-select-notebook {
   align-items: center;
   gap: var(--size-4-1);
 }
+
+/* "Sources: 3 of 5": a link that opens the choice of sources, in the Chat tab, the Studio tab and the Generate dialog. */
+button.extendlm-sources-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--size-2-2);
+  height: auto;
+  padding: var(--size-2-1) 0;
+  background: none;
+  box-shadow: none;
+  color: var(--link-color);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  cursor: pointer;
+}
+
+button.extendlm-sources-link:hover {
+  color: var(--link-color-hover);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+/* In the chat's row of chips the link comes first, a little apart from the chips. */
+.extendlm-chips > .extendlm-sources-link {
+  margin-inline-end: var(--size-4-1);
+}
+
+/* A heading with something at its end. */
+.extendlm-section-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.extendlm-generate-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.extendlm-source-select .extendlm-import-row .extendlm-source-title {
+  white-space: normal;
+}

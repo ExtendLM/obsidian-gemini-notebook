@@ -23,11 +23,15 @@ import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
-import { requestOptions, type StudioKindInfo } from "./studioKinds";
+import { offAfterChoice, sameIds, sourceSelection } from "./sourceSelection";
+import type { StudioConfig } from "./studioConfig";
+import { afterStudioConfigRead, isStudioConfigDue, readStudioConfig, savedStudioConfig, studioConfigUrl } from "./studioConfigLoader";
+import { requestOptions, studioKindsFrom, type StudioKindInfo } from "./studioKinds";
 import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
+import { pickSources } from "./ui/sourceSelectModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
 import { pickVaultFile } from "./ui/fileSuggest";
 import { chooseFolder } from "./ui/folderModal";
@@ -104,6 +108,10 @@ export default class ExtendLMPlugin extends Plugin {
   /** A whole-notebook save that is running; aborting it stops the save. */
   private notebookSave: AbortController | null = null;
   private serverUrl = MCP_SERVER_URL;
+  /** The Generate dialog's options as read from ExtendLM's website; null while the built-in ones are in use. */
+  private remoteStudio: StudioConfig | null = null;
+  private studioKindList: StudioKindInfo[] | null = null;
+  private readingStudioConfig = false;
   private accountsCache: { at: number; accounts: Account[] } | null = null;
   private sourcesCache: { notebookId: string; at: number; sources: NotebookSource[] } | null = null;
 
@@ -127,6 +135,7 @@ export default class ExtendLMPlugin extends Plugin {
     // A row shows that its item is being saved; nothing has to be read again for that.
     this.tracker.savingChanged = () => this.refreshViews();
     this.status.connection = this.session.isSignedIn() ? "unknown" : "signed_out";
+    this.remoteStudio = savedStudioConfig(this.settings.studioConfig, studioConfigUrl(this.serverUrl));
 
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
     this.addRibbonIcon("message-circle", t("command_open_chat"), () => void this.openChat());
@@ -147,7 +156,40 @@ export default class ExtendLMPlugin extends Plugin {
     );
     // Studio items that were started keep being looked at, also after a restart.
     this.registerInterval(window.setInterval(() => void this.checkStudio(true), STUDIO_POLL_MS));
-    this.app.workspace.onLayoutReady(() => void this.checkStudio(true));
+    this.app.workspace.onLayoutReady(() => {
+      void this.checkStudio(true);
+      this.refreshStudioConfig();
+    });
+  }
+
+  /** The kinds of Studio items with the options on offer now. */
+  studioKinds(): readonly StudioKindInfo[] {
+    return (this.studioKindList ??= studioKindsFrom(this.remoteStudio));
+  }
+
+  /** The options config read from ExtendLM's website, for the texts it brings; null with the built-in options. */
+  studioConfig(): StudioConfig | null {
+    return this.remoteStudio;
+  }
+
+  /**
+   * Reads the Generate dialog's options from ExtendLM's website when the copy is old (twice a day at most).
+   * Nothing waits for it: a dialog shows what is there, and what was read is used from the next one on.
+   */
+  refreshStudioConfig(): void {
+    const url = studioConfigUrl(this.serverUrl);
+    if (this.readingStudioConfig || !isStudioConfigDue(this.settings.studioConfig, url, Date.now())) return;
+    this.readingStudioConfig = true;
+    void readStudioConfig(obsidianHttp, url)
+      .then(async (read) => {
+        this.settings.studioConfig = afterStudioConfigRead(this.settings.studioConfig, url, read, Date.now());
+        this.remoteStudio = savedStudioConfig(this.settings.studioConfig, url);
+        this.studioKindList = null;
+        await this.saveSettings();
+      })
+      // Not saved: it is read again at the next start. The options in use stay valid either way.
+      .catch(() => undefined)
+      .finally(() => (this.readingStudioConfig = false));
   }
 
   async saveSettings(): Promise<void> {
@@ -407,6 +449,54 @@ export default class ExtendLMPlugin extends Plugin {
     if (off.size > 0) this.settings.disabledSources[notebook.id] = [...off];
     else delete this.settings.disabledSources[notebook.id];
     await this.saveSettings();
+    this.sourceChoiceChanged();
+  }
+
+  /** The chosen notebook's sources as they were last read, without asking the server; null before a read. */
+  private knownSources(): NotebookSource[] | null {
+    const notebook = this.settings.notebook;
+    return notebook && this.sourcesCache?.notebookId === notebook.id ? this.sourcesCache.sources : null;
+  }
+
+  /** What the "Sources" link says: all of them, or how many of how many once the list was read. */
+  sourcesLinkText(): string {
+    const notebook = this.settings.notebook;
+    const selection = sourceSelection(this.knownSources(), notebook ? (this.settings.disabledSources[notebook.id] ?? []) : []);
+    if (selection === "all") return t("sources_link_all");
+    if (selection === "limited") return t("sources_link_limited");
+    return t("sources_link_some", { on: selection.on, count: selection.of });
+  }
+
+  /**
+   * Asks which sources questions and Studio items use: the same choice as the switches of the Sources tab,
+   * in a dialog. Resolves whether the choice changed.
+   */
+  async chooseSources(): Promise<boolean> {
+    const notebook = await this.currentNotebook();
+    const sources = await this.sources();
+    const off = this.settings.disabledSources[notebook.id] ?? [];
+    const chosen = await pickSources(this.app, notebookLabel(notebook, t("notebook_untitled")), sources.filter((source) => source.kind === "source"), (id) => !off.includes(id));
+    if (!chosen) return false;
+    // The dialog was about this notebook, whatever is chosen in the sidebar by now.
+    const next = offAfterChoice(sources, this.settings.disabledSources[notebook.id] ?? [], chosen);
+    if (sameIds(next, this.settings.disabledSources[notebook.id] ?? [])) return false;
+    if (next.length > 0) this.settings.disabledSources[notebook.id] = next;
+    else delete this.settings.disabledSources[notebook.id];
+    await this.saveSettings();
+    this.refreshViews();
+    return true;
+  }
+
+  /** How many sources a question or a Studio item would use now. */
+  async enabledSourceCount(): Promise<number> {
+    return (await this.enabledSourceIds(false)).length;
+  }
+
+  /** The links that name the choice follow it; nothing is read again. */
+  private sourceChoiceChanged(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
+      if (leaf.view instanceof ChatView) leaf.view.renderSourceLinks();
+    }
   }
 
   /** Ready sources that are switched on: what a question or a Studio item may use. */
@@ -1102,6 +1192,7 @@ export default class ExtendLMPlugin extends Plugin {
 
   /** Opens the dialog for a new Studio item, on the given kind when the sidebar's button named one. */
   openGenerate(kind?: string): void {
+    this.refreshStudioConfig();
     void this.currentNotebook()
       .then(async () => new GenerateModal(this.app, this, (await this.enabledSourceIds(true)).length, kind).open())
       .catch((error: unknown) => this.report(error));

@@ -1,38 +1,15 @@
 // The Studio items the plugin can generate and save: the tool that makes each, the options that tool
 // requires with Gemini Notebook's own defaults first, and the file format it is saved in.
 
-export type StudioKind = "audio" | "video" | "report" | "quiz" | "flashcards" | "mind_map" | "slide_deck" | "infographic";
+import builtIn from "./studio.json";
+import { parseStudioConfig, type StudioCondition, type StudioConfig, type StudioKind, type StudioOption } from "./studioConfig";
+
+export type { StudioKind, StudioOption } from "./studioConfig";
 
 type Chosen = Readonly<Record<string, string>>;
 
 /** What a tool takes for an option. */
 export type RequestValue = string | number | boolean | string[];
-
-export interface StudioOption {
-  key: string;
-  /**
-   * choice (the default): one of the values. toggle: "true" or "false". several: any of the values, at
-   * least one, kept as a comma-separated list. text: what the user writes.
-   */
-  type?: "choice" | "toggle" | "several" | "text";
-  /** Allowed values; the first is the default (for a toggle, whether it starts on). */
-  values: readonly string[];
-  /** several: the values that start selected. */
-  defaults?: readonly string[];
-  /** text: how long it may be. */
-  maxLength?: number;
-  /** The label's and the description's text keys, when the option's key alone does not say it. */
-  label?: string;
-  desc?: string;
-  /** Whether the tool takes the option with these choices; always when absent. */
-  sent?: (chosen: Chosen) => boolean;
-  /** Whether the dialog shows it; an option that is sent without being shown goes at its default. */
-  shown?: (chosen: Chosen) => boolean;
-  /** Whether a value is on offer with these choices and this output language. */
-  allows?: (value: string, chosen: Chosen, language: string) => boolean;
-  /** The tool takes it as a number (minutes). */
-  numeric?: boolean;
-}
 
 export interface StudioKindInfo {
   kind: StudioKind;
@@ -44,110 +21,41 @@ export interface StudioKindInfo {
   icon: string;
 }
 
-export const STUDIO_KINDS: readonly StudioKindInfo[] = [
-  {
-    kind: "audio",
-    tool: "generate_audio_overview",
-    icon: "headphones",
-    promptRequired: false,
-    // As in Gemini Notebook's own dialog (Critique and Debate are gone from it): Brief has no length to choose,
-    // though the tool still takes one; "Long" is for English deep dives; Immersive is sized in minutes.
-    options: [
-      { key: "format", values: ["deep_dive", "brief", "immersive"] },
-      {
-        key: "length",
-        values: ["default", "short", "long"],
-        sent: (chosen) => chosen.format !== "immersive",
-        shown: (chosen) => chosen.format === "deep_dive",
-        allows: (value, chosen, language) => value !== "long" || (chosen.format === "deep_dive" && language === "en"),
-      },
-      { key: "duration_minutes", values: ["5", "10", "20", "30", "40"], sent: (chosen) => chosen.format === "immersive", numeric: true },
-    ],
-  },
-  {
-    kind: "video",
-    tool: "generate_video_overview",
-    icon: "video",
-    promptRequired: false,
-    // Gemini Notebook's dialog offers Short (the tool's "vertical") and Explainer; a visual style goes with
-    // Explainer only, and "Custom" needs a description of the style.
-    options: [
-      { key: "format", values: ["explainer", "vertical"] },
-      {
-        key: "visual_style",
-        values: ["auto_select", "custom", "classic", "whiteboard", "kawaii", "anime", "watercolor", "retro_print", "heritage", "paper_craft"],
-        sent: (chosen) => chosen.format === "explainer",
-      },
-      { key: "custom_visual_style", type: "text", values: [], maxLength: 4000, sent: (chosen) => chosen.format === "explainer" && chosen.visual_style === "custom" },
-      { key: "review", type: "toggle", values: ["false"], label: "studio_option_review_notes", desc: "studio_option_review_notes_desc" },
-    ],
-  },
-  {
-    kind: "report",
-    tool: "generate_report",
-    icon: "file-text",
-    promptRequired: true,
-    options: [
-      {
-        key: "format",
-        values: ["notebooks_artifact_type_briefing_doc", "notebooks_artifact_type_study_guide", "notebooks_artifact_type_blog_post", "notebooks_artifact_type_create_your_own"],
-      },
-    ],
-  },
-  {
-    kind: "quiz",
-    tool: "generate_quiz",
-    icon: "circle-help",
-    promptRequired: false,
-    options: [
-      { key: "count", values: ["standard", "fewer", "more"], label: "studio_option_count_questions" },
-      { key: "difficulty", values: ["medium", "easy", "hard"] },
-      { key: "include_images", type: "toggle", values: ["true"], desc: "studio_option_include_images_desc" },
-      { key: "question_types", type: "several", values: ["multiple_choice", "multiple_select", "fill_in_blank", "short_answer"], defaults: ["multiple_choice", "multiple_select"] },
-    ],
-  },
-  {
-    kind: "flashcards",
-    tool: "generate_flashcards",
-    icon: "layers",
-    promptRequired: false,
-    options: [
-      { key: "count", values: ["standard", "fewer", "more"], label: "studio_option_count_cards" },
-      { key: "difficulty", values: ["medium", "easy", "hard"] },
-    ],
-  },
-  { kind: "mind_map", tool: "generate_mind_map", icon: "git-fork", promptRequired: false, options: [] },
-  {
-    kind: "slide_deck",
-    tool: "generate_slide_deck",
-    icon: "presentation",
-    promptRequired: false,
-    options: [
-      { key: "format", values: ["detailed_deck", "presenter_slides"] },
-      { key: "length", values: ["default", "short"] },
-      { key: "review", type: "toggle", values: ["false"], label: "studio_option_review_outline", desc: "studio_option_review_outline_desc" },
-    ],
-  },
-  {
-    kind: "infographic",
-    tool: "generate_infographic",
-    icon: "image",
-    promptRequired: false,
-    options: [
-      { key: "orientation", values: ["landscape", "portrait", "square"] },
-      { key: "visual_style", values: ["auto_select", "sketch_note", "bento_grid", "editorial", "professional", "instructional", "bricks", "clay", "anime", "kawaii", "scientific"] },
-      { key: "detail_level", values: ["standard", "concise", "detailed"] },
-    ],
-  },
+// What the plugin knows about each kind by itself. The options come from the Studio config.
+const KINDS: readonly Omit<StudioKindInfo, "options">[] = [
+  { kind: "audio", tool: "generate_audio_overview", icon: "headphones", promptRequired: false },
+  { kind: "video", tool: "generate_video_overview", icon: "video", promptRequired: false },
+  { kind: "report", tool: "generate_report", icon: "file-text", promptRequired: true },
+  { kind: "quiz", tool: "generate_quiz", icon: "circle-help", promptRequired: false },
+  { kind: "flashcards", tool: "generate_flashcards", icon: "layers", promptRequired: false },
+  { kind: "mind_map", tool: "generate_mind_map", icon: "git-fork", promptRequired: false },
+  { kind: "slide_deck", tool: "generate_slide_deck", icon: "presentation", promptRequired: false },
+  { kind: "infographic", tool: "generate_infographic", icon: "image", promptRequired: false },
 ];
+
+/** The copy of the config that ships with the plugin: what is offered until a newer one was read. */
+export const BUILT_IN_STUDIO_CONFIG: StudioConfig = parseStudioConfig(builtIn) ?? { kinds: {}, labels: {} };
+
+/** The kinds with the options of a config; a kind the config leaves out, or has wrong, keeps the built-in ones. */
+export const studioKindsFrom = (config: StudioConfig | null): StudioKindInfo[] =>
+  KINDS.map((kind) => ({ ...kind, options: config?.kinds[kind.kind] ?? BUILT_IN_STUDIO_CONFIG.kinds[kind.kind] ?? [] }));
+
+/** The kinds as the plugin ships them. */
+export const STUDIO_KINDS: readonly StudioKindInfo[] = studioKindsFrom(null);
 
 export const studioKindInfo = (kind: string): StudioKindInfo | undefined => STUDIO_KINDS.find((info) => info.kind === kind);
 
+const applies = (when: StudioCondition | undefined, chosen: Chosen, language: string): boolean =>
+  !when || Object.entries(when).every(([key, allowed]) => allowed.includes(key === "language" ? language : (chosen[key] ?? "")));
+
+const isSent = (option: StudioOption, chosen: Chosen): boolean => applies(option.sentWhen, chosen, "");
+const isShown = (option: StudioOption, chosen: Chosen): boolean => applies(option.shownWhen, chosen, "");
+
 /** The options the dialog shows for these choices. */
-export const shownOptions = (info: StudioKindInfo, chosen: Chosen): StudioOption[] => info.options.filter((option) => (option.sent?.(chosen) ?? true) && (option.shown?.(chosen) ?? true));
+export const shownOptions = (info: StudioKindInfo, chosen: Chosen): StudioOption[] => info.options.filter((option) => isSent(option, chosen) && isShown(option, chosen));
 
 /** The values of an option that are on offer with these choices and this output language. */
-export const optionValues = (option: StudioOption, chosen: Chosen, language: string): string[] => option.values.filter((value) => option.allows?.(value, chosen, language) ?? true);
+export const optionValues = (option: StudioOption, chosen: Chosen, language: string): string[] => option.values.filter((value) => applies(option.valueWhen && Object.hasOwn(option.valueWhen, value) ? option.valueWhen[value] : undefined, chosen, language));
 
 /** What an option starts at: its first value, the values that start selected, or nothing for a text. */
 export const optionDefault = (option: StudioOption): string => (option.type === "several" ? (option.defaults ?? option.values).join(",") : option.type === "text" ? "" : (option.values[0] ?? ""));
@@ -167,7 +75,7 @@ export const pickedValues = (option: StudioOption, chosen: Chosen): string[] => 
 export const requestOptions = (info: StudioKindInfo, chosen: Chosen, language: string): Record<string, RequestValue> => {
   const sent: Record<string, RequestValue> = {};
   for (const option of info.options) {
-    if (!(option.sent?.(chosen) ?? true)) continue;
+    if (!isSent(option, chosen)) continue;
     if (option.type === "toggle") {
       const value = chosen[option.key] ?? optionDefault(option);
       if (value !== optionDefault(option)) sent[option.key] = value === "true";
@@ -179,7 +87,7 @@ export const requestOptions = (info: StudioKindInfo, chosen: Chosen, language: s
       if (text) sent[option.key] = text;
     } else {
       const offered = optionValues(option, chosen, language);
-      const picked = (option.shown?.(chosen) ?? true) ? chosen[option.key] : undefined;
+      const picked = isShown(option, chosen) ? chosen[option.key] : undefined;
       const value = picked !== undefined && offered.includes(picked) ? picked : (offered[0] ?? "");
       sent[option.key] = option.numeric ? Number(value) : value;
     }

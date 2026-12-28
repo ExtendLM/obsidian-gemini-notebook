@@ -48,7 +48,8 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   the folder, with **Remember this folder**), and the arrow downloads it as a Markdown file to your computer.
   A source you sent from this vault opens its own file instead. The book icon above the list (**Import
   sources as notes**) saves several sources at once into a folder you choose. A source you switch off is left
-  out of your questions and of the Studio items you generate.
+  out of your questions and of the Studio items you generate. The **Sources** link above the question field,
+  in the Studio tab and in the Generate dialog opens the same choice as a dialog, and says how many are in use.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
   note or copy it.
   - Click a linked citation number or its file name to open the original vault file. For Markdown, the plugin
@@ -68,9 +69,10 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     that does not exist yet is created. Switch on **Remember this folder** and later chats are saved there
     without asking. You can change or clear that folder under **Folder for saved chats** in the settings.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
-  infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes,
-  a video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini Notebook needs a few minutes for one; the plugin saves
-  the file into the folder you chose once it is ready, also if you restarted Obsidian in between.
+  infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
+  video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini
+  Notebook needs a few minutes for one; the plugin saves the file into the folder you chose once it is ready, also
+  if you restarted Obsidian in between.
   - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
@@ -171,8 +173,9 @@ Files and folders in the file explorer, and selected text in the editor, have th
 
 ## Network use and privacy
 
-- **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions and
-  `api.extendlm.com` for signing in. It never contacts Google itself.
+- **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions,
+  `api.extendlm.com` for signing in, and `extendlm.com` for one small file (see "Studio options" below). It
+  never contacts Google itself.
 - **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
   choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
   extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come
@@ -183,6 +186,12 @@ Files and folders in the file explorer, and selected text in the editor, have th
   In the background the plugin asks the server two things, without sending any content: whether the extension
   is connected (once a minute while the sidebar is open), and whether Studio items you started are ready (every
   30 seconds while one is being made).
+- **Studio options.** Gemini Notebook changes what its Studio dialogs offer from time to time. So that the
+  Generate dialog can follow without a plugin update, the plugin reads the list of options from
+  `https://extendlm.com/ext/obsidian-studio.json` when Obsidian starts, twice a day at most. Nothing is sent
+  with that request. The file is data, never code: a list of option names and values that the plugin checks
+  before use, and without it the options built into the plugin are used. Its format is described in
+  [docs/studio-config.md](docs/studio-config.md).
 - **Server records.** The ExtendLM server keeps a record of the actions it runs for you. See ExtendLM's
   [privacy policy](https://extendlm.com/privacy).
 - **No analytics.** The plugin collects no telemetry and shows no ads.

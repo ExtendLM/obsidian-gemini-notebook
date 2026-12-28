@@ -16,6 +16,7 @@ import { citationId, linkedPath } from "../sync";
 import { linkCitationMarkers, openCitation } from "./citations";
 import { confirm } from "./confirmModal";
 import { pickVaultFile } from "./fileSuggest";
+import { renderSourcesLink } from "./sourcesLink";
 import { SourcesPanel } from "./sourcesPanel";
 import { renderStatus } from "./statusPanel";
 import { StudioPanel } from "./studioPanel";
@@ -110,7 +111,11 @@ export class ChatView extends ItemView {
 
     this.statusEl = root.createDiv({ cls: "extendlm-status" });
     this.tabsEl = root.createDiv({ cls: "extendlm-tabs", attr: { role: "tablist" } });
-    this.sourcesPanel = new SourcesPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => this.renderTabs());
+    this.sourcesPanel = new SourcesPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => {
+      this.renderTabs();
+      // The list was read: the links can say how many of how many.
+      this.renderSourceLinks();
+    });
     const chatPane = root.createDiv({ cls: "extendlm-pane" });
     this.chatPaneEl = chatPane;
     this.studioPanel = new StudioPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => this.renderTabs());
@@ -472,10 +477,18 @@ export class ChatView extends ItemView {
     this.inputEl?.focus();
   }
 
+  /** The "Sources" links of the Chat and Studio tabs say what is chosen now. */
+  renderSourceLinks(): void {
+    this.renderChips();
+    this.studioPanel?.renderSourcesLink();
+  }
+
   private renderChips(): void {
     const chips = this.chipsEl;
     if (!chips) return;
     chips.empty();
+    // Which of the notebook's sources the answer may use; a click opens the dialog that chooses them.
+    renderSourcesLink(chips, this.plugin);
     const note = this.activeNote();
     const on = this.plugin.settings.includeActiveNote;
     const include = chips.createEl("button", { cls: "extendlm-chip" });

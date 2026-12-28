@@ -119,6 +119,9 @@ export const startFakeServer = async (port = 0) => {
     chatPageSize: 2,
     // How long a download waits before it answers, to see what the plugin shows meanwhile.
     downloadDelayMs: 0,
+    // What /ext/obsidian-studio.json answers: a config, any other text (a web page), or nothing (no such file).
+    studioConfig: null,
+    studioConfigReads: 0,
     // Prepared answers by question, for demos: { answer, citations: [{ source: "<source title>", text }] }.
     answers: {},
     // Like the extension: a repeated title and text is answered from memory, also after the source was deleted.
@@ -574,6 +577,12 @@ export const startFakeServer = async (port = 0) => {
             res.end(exported.bytes);
           };
           return state.downloadDelayMs ? void setTimeout(reply, state.downloadDelayMs) : reply();
+        }
+        if (url.pathname === "/ext/obsidian-studio.json" && req.method === "GET") {
+          state.studioConfigReads += 1;
+          if (state.studioConfig === null || state.studioConfig === undefined) return send(res, 404, { error: "not_found" });
+          if (typeof state.studioConfig === "string") { res.writeHead(200, { "content-type": "text/html" }); return void res.end(state.studioConfig); }
+          return send(res, 200, state.studioConfig);
         }
         if (url.pathname === "/__state") return send(res, 200, { ...state, exports: undefined, tasks: undefined, idempotency: undefined, uploads: Object.fromEntries(Object.entries(state.uploads).map(([id, upload]) => [id, { filename: upload.filename, size: upload.bytes ? upload.bytes.length : null }])) });
         if (url.pathname === "/__set" && req.method === "POST") { Object.assign(state, JSON.parse(body.toString("utf8"))); return send(res, 200, {}); }

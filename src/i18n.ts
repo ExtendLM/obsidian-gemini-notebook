@@ -12,11 +12,19 @@ type Messages = Partial<Record<MessageKey, string>>;
 // Obsidian's language codes; a regional one ("es-419", "zh-TW") uses its base language.
 const locales: Record<string, Messages> = { en, de, es, fr, zh };
 let active: Messages = en;
+let activeCode = "en";
 
 /** Picks the locale for Obsidian's language code ("de", "pt-BR"). */
 export const setLocale = (code: string): void => {
   active = locales[code] ?? locales[code.split("-")[0] ?? ""] ?? en;
+  activeCode = code;
 };
+
+/** Obsidian's language code as it was set. */
+export const localeCode = (): string => activeCode;
+
+/** Whether the plugin has a text for this key. */
+export const hasMessage = (key: string): key is MessageKey => Object.prototype.hasOwnProperty.call(en, key);
 
 export const t = (key: MessageKey, values?: Record<string, string | number>): string => {
   const template: string = active[key] ?? en[key];

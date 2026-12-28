@@ -1,5 +1,6 @@
 import { INCLUDE_ALL, type NotebookSaveRecords, type SaveInclude } from "./notebookSave";
 import type { StudioJob } from "./studio";
+import type { SavedStudioConfig } from "./studioConfigLoader";
 import type { RecentMap, SentMap } from "./sync";
 
 /** The notebook commands act on. The account index is a string and "0" is a valid one. */
@@ -56,6 +57,8 @@ export interface PluginSettings {
   jobs: StudioJob[];
   /** notebook id → the chat kept for it. */
   chats: Record<string, SavedChat>;
+  /** The Generate dialog's options as last read from ExtendLM's website. */
+  studioConfig?: SavedStudioConfig;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {

@@ -23,6 +23,8 @@ export const SCOPES = [
 ].join(" ");
 
 export const EXTENSION_URL = "https://extendlm.com";
+/** The Generate dialog's options as ExtendLM publishes them, so that they follow Gemini Notebook without a plugin release. */
+export const STUDIO_CONFIG_URL = "https://extendlm.com/ext/obsidian-studio.json";
 /** The plugin's own page: its "Set up" section walks through installing the extension, enabling MCP and signing in. */
 export const SETUP_GUIDE_URL = "https://github.com/ExtendLM/obsidian-gemini-notebook#set-up";
 

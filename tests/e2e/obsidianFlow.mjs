@@ -304,6 +304,118 @@ try {
   assert.deepEqual(panels.panes, [1, 1, 1], "more than one tab's content is shown at a time");
   step("sidebar: status, tabs, sources with a switch, a mind map made and saved");
 
+  // The "Sources" link of the Chat tab, the Studio tab and the Generate dialog opens one dialog: the same
+  // choice as the switches of the Sources tab.
+  const choosing = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const tab = (id) => view.querySelector('.extendlm-tab[data-tab="' + id + '"]');
+    const notebookId = plugin.settings.notebook.id;
+    const off = () => (plugin.settings.disabledSources[notebookId] || []).length;
+    const dialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Select sources"), 15000);
+    const closed = () => wait(() => !q(".modal").some((m) => m.querySelector(".modal-title")?.innerText === "Select sources"), 15000);
+    const rows = (modal) => [...modal.querySelectorAll(".extendlm-import-row")].map((row) => row.querySelector("input").checked);
+    const count = (modal) => [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).filter(Boolean).join("|");
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const chatLink = () => view.querySelector(".extendlm-chips .extendlm-sources-link");
+    const studioLink = () => view.querySelector(".extendlm-section-row .extendlm-sources-link");
+
+    // From the chat: both sources are ticked, the note is not offered; one is unticked and saved.
+    tab("chat").click();
+    await sleep(200);
+    const chat = { before: chatLink().innerText.trim(), tip: chatLink().getAttribute("title") };
+    chatLink().click();
+    let modal = await dialog();
+    chat.listed = rows(modal);
+    chat.count = count(modal);
+    modal.querySelector(".extendlm-import-row input").click();
+    chat.countAfter = count(modal);
+    press(modal, "Save");
+    await closed();
+    await sleep(300);
+    chat.after = chatLink().innerText.trim();
+    chat.off = off();
+    chat.used = await plugin.enabledSourceCount();
+    // The Sources tab shows the same choice on its switches.
+    tab("sources").click();
+    const switches = (await wait(() => { const boxes = [...view.querySelectorAll(".extendlm-source input")]; return boxes.length ? boxes.map((box) => box.checked) : null; }));
+
+    // From the Studio tab: the same dialog with the same state. Nothing ticked cannot be saved.
+    tab("studio").click();
+    await wait(() => studioLink());
+    const studio = { before: studioLink().innerText.trim() };
+    studioLink().click();
+    modal = await dialog();
+    studio.listed = rows(modal);
+    press(modal, "Clear selection");
+    clearNotices();
+    press(modal, "Save");
+    await sleep(300);
+    studio.refused = notices();
+    studio.stillOpen = q(".modal").some((m) => m.querySelector(".modal-title")?.innerText === "Select sources");
+    press(modal, "Select visible");
+    studio.count = count(modal);
+    press(modal, "Save");
+    await closed();
+    await sleep(300);
+    studio.after = studioLink().innerText.trim();
+    studio.off = off();
+    // Closing without saving changes nothing.
+    studioLink().click();
+    modal = await dialog();
+    modal.querySelector(".extendlm-import-row input").click();
+    press(modal, "Cancel");
+    await closed();
+    studio.afterCancel = [studioLink().innerText.trim(), off()];
+
+    // In the Generate dialog the line that counts the sources leads to the same choice and follows it.
+    plugin.openGenerate("audio");
+    const generate = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    const line = () => generate.querySelector(".extendlm-generate-sources").innerText.replace(/\\s+/g, " ").trim();
+    const making = { before: line() };
+    generate.querySelector(".extendlm-generate-sources .extendlm-sources-link").click();
+    modal = await dialog();
+    modal.querySelector(".extendlm-import-row input").click();
+    press(modal, "Save");
+    await closed();
+    await wait(() => line().startsWith("1 source"), 15000);
+    making.after = line();
+    making.studioLink = studioLink().innerText.trim();
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await sleep(300);
+    // Everything on again for the steps that follow.
+    delete plugin.settings.disabledSources[notebookId];
+    await plugin.saveSettings();
+    plugin.refreshViews();
+    tab("chat").click();
+    await sleep(200);
+    return { chat, switches, studio, making, end: chatLink().innerText.trim() };
+  `);
+  assert.deepEqual(choosing.chat, {
+    before: "Sources: all",
+    tip: "Choose which sources questions and Studio items use.",
+    listed: [true, true],
+    count: "2 of 2 selected",
+    countAfter: "1 of 2 selected",
+    after: "Sources: 1 of 2",
+    off: 1,
+    used: 1,
+  });
+  // Two sources and the note: the first source's switch is off, the note has none.
+  assert.deepEqual(choosing.switches, [false, true]);
+  assert.deepEqual(choosing.studio, {
+    before: "Sources: 1 of 2",
+    listed: [false, true],
+    refused: ["Select at least one source."],
+    stillOpen: true,
+    count: "2 of 2 selected",
+    after: "Sources: all",
+    off: 0,
+    afterCancel: ["Sources: all", 0],
+  });
+  assert.deepEqual(choosing.making, { before: "2 sources will be used. Choose sources", after: "1 source will be used. Choose sources", studioLink: "Sources: 1 of 2" });
+  assert.equal(choosing.end, "Sources: all");
+  step("the Sources link of the chat, the Studio tab and the Generate dialog chooses the sources in one dialog");
+
   const canvas = await inObsidian(`
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="studio"]').click();
@@ -457,6 +569,62 @@ try {
   assert.deepEqual(studioSave.copying, { buttons: ["Open", "Save a copy to another folder", "Delete"], remember: false, offered: FOLDER, note: "“Browser report” is already in your vault at " + FOLDER + "/Studio/Browser report.md. You can save another copy below; the earlier file stays where it is.", copy: FOLDER + "/Copies/Browser report.md", earlierKept: true, setting: FOLDER + "/Studio" });
   assert.deepEqual(studioSave.reopening, { opened: true, quiet: 0, again: "“Browser report” is already open.", tabsWithIt: 1 });
   step("an item made in the browser asks for its folder; a remembered folder serves the next one, with a spinner while it is saved");
+
+  // The dialog's options as ExtendLM publishes them. The plugin asked for the file when it started; here the
+  // server gets one with a format and an option this plugin version has no texts for.
+  const readsAtStart = server.state.studioConfigReads;
+  server.state.studioConfig = {
+    schemaVersion: 1,
+    kinds: {
+      audio: { options: [{ key: "format", values: ["deep_dive", "roundtable"] }, { key: "pace", values: ["calm", "quick"], sentWhen: { format: ["roundtable"] } }] },
+      // Not an option: the plugin fills this in itself. The quiz keeps its built-in options.
+      quiz: { options: [{ key: "notebook_id", values: ["other"] }] },
+    },
+    labels: { en: { studio_value_roundtable: "Roundtable show" } },
+  };
+  const published = await inObsidian(`
+    const keys = (kind) => plugin.studioKinds().find((info) => info.kind === kind).options.map((option) => option.key);
+    const readAgain = async () => {
+      plugin.settings.studioConfig = undefined;
+      plugin.refreshStudioConfig();
+      return !!(await wait(() => plugin.settings.studioConfig?.reached === true && !plugin.readingStudioConfig, 15000));
+    };
+    const builtIn = { audio: keys("audio"), quiz: keys("quiz") };
+    const read = await readAgain();
+    // Fresh: opening the dialog does not ask the server again.
+    plugin.openGenerate("audio");
+    const dialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    const dropdowns = () => [...dialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select")).map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
+    const first = dropdowns().slice(1);
+    const format = [...dialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === "Format").querySelector("select");
+    format.value = "roundtable";
+    format.dispatchEvent(new Event("change"));
+    await sleep(200);
+    const second = dropdowns().slice(1);
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await sleep(300);
+    const withConfig = { audio: keys("audio"), quiz: keys("quiz") };
+    return { builtIn, read, first, second, withConfig };
+  `);
+  const readsWithConfig = server.state.studioConfigReads;
+  server.state.studioConfig = null;
+  const unpublished = await inObsidian(`
+    plugin.settings.studioConfig = undefined;
+    plugin.refreshStudioConfig();
+    await wait(() => plugin.settings.studioConfig?.reached === true && !plugin.readingStudioConfig, 15000);
+    return { audio: plugin.studioKinds().find((info) => info.kind === "audio").options.map((option) => option.key), kept: plugin.settings.studioConfig.data === undefined };
+  `);
+  assert.ok(readsAtStart >= 1, "the plugin asked for the Studio config when it started");
+  assert.equal(readsWithConfig, readsAtStart + 1);
+  assert.deepEqual(published, {
+    builtIn: { audio: ["format", "length", "duration_minutes"], quiz: ["count", "difficulty", "include_images", "question_types"] },
+    read: true,
+    first: ["Format: Deep dive/Roundtable show"],
+    second: ["Format: Deep dive/Roundtable show", "Pace: Calm/Quick"],
+    withConfig: { audio: ["format", "pace"], quiz: ["count", "difficulty", "include_images", "question_types"] },
+  });
+  assert.deepEqual(unpublished, { audio: ["format", "length", "duration_minutes"], kept: true });
+  step("the Generate dialog follows the options ExtendLM publishes, and the built-in ones without them");
 
   // The whole notebook as a folder of notes, laid out like the extension's export to Obsidian.
   const savedNotebook = await inObsidian(`

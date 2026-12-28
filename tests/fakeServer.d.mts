@@ -19,6 +19,8 @@ export interface FakeServer {
     chatPageSize: number;
     sourcePageSize?: number;
     downloadDelayMs: number;
+    studioConfig: unknown;
+    studioConfigReads: number;
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;
     requests: { method: string; name: string }[];

@@ -8,6 +8,7 @@ import type ExtendLMPlugin from "../main";
 import type { Artifact } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
 import { STUDIO_KINDS, studioKindInfo } from "../studioKinds";
+import { renderSourcesLink } from "./sourcesLink";
 
 const KIND_LABELS = new Set(["audio", "video", "report", "quiz", "flashcards", "mind_map", "slide_deck", "infographic", "data_table", "comic"]);
 
@@ -24,6 +25,7 @@ export class StudioPanel {
   private busy = new Set<string>();
   /** The kind of item the list is narrowed to; "" shows every kind. */
   private filter = "";
+  private sourcesLinkEl: HTMLElement | null = null;
   /** The item whose audio player is shown, with the saved file's address. */
   private playing: { id: string; url: string } | null = null;
 
@@ -98,6 +100,14 @@ export class StudioPanel {
     return file instanceof TFile ? file : null;
   }
 
+  /** The "Sources" link in the heading says what is chosen now. */
+  renderSourcesLink(): void {
+    const el = this.sourcesLinkEl;
+    if (!el || !el.isConnected) return;
+    el.empty();
+    renderSourcesLink(el, this.plugin);
+  }
+
   private async run(artifact: Artifact, work: () => Promise<void>): Promise<void> {
     if (this.busy.has(artifact.id)) return;
     this.busy.add(artifact.id);
@@ -127,7 +137,11 @@ export class StudioPanel {
     if (!this.active) return;
 
     // One button per kind of item: a click opens the dialog on that kind.
-    el.createDiv({ cls: "extendlm-section-label", text: t("generate_button") });
+    const generateHeading = el.createDiv({ cls: "extendlm-section-row" });
+    generateHeading.createDiv({ cls: "extendlm-section-label", text: t("generate_button") });
+    // Which sources a new item is made from: the same choice as for questions.
+    this.sourcesLinkEl = generateHeading.createSpan();
+    this.renderSourcesLink();
     const kinds = el.createDiv({ cls: "extendlm-kinds" });
     for (const info of STUDIO_KINDS) {
       const button = kinds.createEl("button", { cls: "extendlm-kind", attr: { "aria-label": kindLabel(info.kind) } });
