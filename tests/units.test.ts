@@ -6,7 +6,7 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
-import { chatMarkdown, sameChat, toSavedTurn } from "../src/chatTurns";
+import { chatMarkdown, sameChat, shortQuote, toSavedTurn } from "../src/chatTurns";
 import { itemDocument } from "../src/notebookSave";
 import { folderSetting, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
@@ -45,7 +45,11 @@ describe("chat turns", () => {
     // The first citation's source is known to the vault under another id and has no title of its own.
     expect(turn.citations[0]).toEqual({ number: 1, sourceIds: ["s1"], title: "", quote: "tags: [x]\nLaunch moves to March." });
     expect(turn.citations[1].title).toBe("Launch plan");
-    expect(toSavedTurn("Q", { text: "A", citations: [{ number: 1, sourceIds: ["s1"], text: "x".repeat(400) }] }, titles, (id) => id).citations[0].quote).toHaveLength(261);
+    // The whole cited text is kept, for the dialog a click opens; Gemini Notebook's own are up to 4,000 characters.
+    const kept = (length: number): number => toSavedTurn("Q", { text: "A", citations: [{ number: 1, sourceIds: ["s1"], text: "x".repeat(length) }] }, titles, (id) => id).citations[0].quote.length;
+    expect([kept(400), kept(4000), kept(5000)]).toEqual([400, 4000, 4001]);
+    // A list shows its beginning.
+    expect([shortQuote("x".repeat(260)).length, shortQuote("x".repeat(400)).length, shortQuote("x".repeat(400)).endsWith("…")]).toEqual([260, 261, true]);
   });
 
   it("writes a conversation as a note with a callout per question", () => {

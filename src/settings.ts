@@ -28,10 +28,14 @@ export interface PluginSettings {
   /** Another MCP server, for testing. Not shown in the settings tab. */
   serverUrl?: string;
   notebook?: SavedNotebook;
+  /** The Google account chosen at the top of the sidebar: its number in the browser, "0" included. */
+  accountId?: string;
+  /** Account number → the notebook that was in use there, so switching back returns to it. */
+  lastNotebooks: Record<string, SavedNotebook>;
   skipExported: boolean;
   includeActiveNote: boolean;
   keepChat: boolean;
-  /** Language code for Studio items; empty means Obsidian's language. */
+  /** The language the Generate dialog used last; empty means Obsidian's language. It has no row in the settings tab. */
   outputLanguage: string;
   /** Vault folder for Studio files; empty means the folder of the open note. */
   studioFolder: string;
@@ -78,6 +82,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   disabledSources: {},
   jobs: [],
   chats: {},
+  lastNotebooks: {},
 };
 
 /** Settings as loaded from disk: saved values over the defaults, with fresh containers where nothing was saved. */
@@ -90,6 +95,7 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   disabledSources: saved?.disabledSources ?? {},
   jobs: Array.isArray(saved?.jobs) ? saved.jobs : [],
   chats: saved?.chats ?? {},
+  lastNotebooks: saved?.lastNotebooks ?? {},
   notebookInclude: { ...INCLUDE_ALL, ...saved?.notebookInclude },
   notebookSaves: saved?.notebookSaves ?? {},
 });

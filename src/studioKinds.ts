@@ -2,9 +2,9 @@
 // requires with Gemini Notebook's own defaults first, and the file format it is saved in.
 
 import builtIn from "./studio.json";
-import { parseStudioConfig, type StudioCondition, type StudioConfig, type StudioKind, type StudioOption } from "./studioConfig";
+import { parseStudioConfig, type StudioCondition, type StudioConfig, type StudioKind, type StudioLanguage, type StudioOption } from "./studioConfig";
 
-export type { StudioKind, StudioOption } from "./studioConfig";
+export type { StudioKind, StudioLanguage, StudioOption } from "./studioConfig";
 
 type Chosen = Readonly<Record<string, string>>;
 
@@ -50,6 +50,33 @@ const applies = (when: StudioCondition | undefined, chosen: Chosen, language: st
 
 const isSent = (option: StudioOption, chosen: Chosen): boolean => applies(option.sentWhen, chosen, "");
 const isShown = (option: StudioOption, chosen: Chosen): boolean => applies(option.shownWhen, chosen, "");
+
+/**
+ * The languages an item can be made in, as Gemini Notebook lists them. With a kind and its choices, the list
+ * that kind takes: a Short video lacks some languages and has English variants of its own.
+ */
+export const languagesFor = (config: StudioConfig | null, kind?: StudioKind, chosen: Chosen = {}): StudioLanguage[] => {
+  let list = [...(config?.languages ?? BUILT_IN_STUDIO_CONFIG.languages ?? [])];
+  if (!kind) return list;
+  for (const rule of config?.languageRules ?? BUILT_IN_STUDIO_CONFIG.languageRules ?? []) {
+    if (rule.kind !== kind || !applies(rule.when, chosen, "")) continue;
+    list = list.filter((language) => !rule.remove.includes(language.code));
+    for (const extra of rule.add) if (!list.some((language) => language.code === extra.code)) list.push(extra);
+  }
+  return list;
+};
+
+// Obsidian's codes that Gemini Notebook's list writes another way.
+const LANGUAGE_ALIASES: Readonly<Record<string, string>> = { zh: "zh-CN", "zh-hans": "zh-CN", "zh-hant": "zh-TW", pt: "pt-PT", no: "nb" };
+
+/** The code in the list that a language code means: itself, its name in the list, or its base language ("en-GB" → "en"). */
+export const matchLanguage = (list: readonly StudioLanguage[], code: string): string | undefined => {
+  const wanted = code.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const find = (value: string): string | undefined => list.find((language) => language.code.toLowerCase() === value)?.code;
+  const alias = Object.hasOwn(LANGUAGE_ALIASES, wanted) ? LANGUAGE_ALIASES[wanted] : undefined;
+  return find(wanted) ?? (alias ? find(alias.toLowerCase()) : undefined) ?? find(wanted.split("-")[0] ?? "");
+};
 
 /** The options the dialog shows for these choices. */
 export const shownOptions = (info: StudioKindInfo, chosen: Chosen): StudioOption[] => info.options.filter((option) => isSent(option, chosen) && isShown(option, chosen));

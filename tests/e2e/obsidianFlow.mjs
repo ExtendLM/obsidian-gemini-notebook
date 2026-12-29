@@ -135,24 +135,215 @@ try {
     // Without a notebook the middle of the sidebar offers to select one, and there is no question box.
     const select = await wait(() => view.querySelector(".extendlm-empty button.extendlm-select-notebook"));
     const before = { button: select.innerText, footer: view.querySelector(".extendlm-footer").isShown() };
+    // The Google account is the one shown at the top of the sidebar: selecting a notebook asks nothing about it.
+    const accountSelect = await wait(() => view.querySelector(".extendlm-account select"));
+    const accountNames = [...accountSelect.options].map((option) => option.text);
+    const accountInUse = accountSelect.value;
     select.click();
-    const accounts = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items : null; });
-    const accountNames = accounts.map((item) => item.innerText);
-    accounts[0].click();
-    const notebooks = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length && items[0].innerText !== accountNames[0] ? items : null; });
+    const notebooks = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items : null; });
     const notebookNames = notebooks.map((item) => item.innerText);
     notebooks.find((item) => item.innerText.includes("Journal")).click();
     const saved = await wait(() => plugin.settings.notebook);
     await wait(() => !view.querySelector(".extendlm-select-notebook"));
-    return { accountNames, notebookNames, saved, before, after: { button: !!view.querySelector(".extendlm-select-notebook"), footer: view.querySelector(".extendlm-footer").isShown(), empty: view.querySelector(".extendlm-empty-title")?.innerText } };
+    return { accountNames, accountInUse, notebookNames, saved, before, after: { button: !!view.querySelector(".extendlm-select-notebook"), footer: view.querySelector(".extendlm-footer").isShown(), empty: view.querySelector(".extendlm-empty-title")?.innerText } };
   `);
   assert.deepEqual(chosen.before, { button: "Select notebook", footer: false });
   assert.deepEqual(chosen.after, { button: false, footer: true, empty: "Ask your notebook" });
   assert.deepEqual(chosen.accountNames, ["first@example.com", "Google account 2"]);
+  // The browser has account 0 selected, and "0" is a valid account.
+  assert.equal(chosen.accountInUse, "0");
   assert.equal(chosen.notebookNames.length, 4);
   assert.equal(chosen.notebookNames[0], "+ New notebook…");
   assert.deepEqual(chosen.saved, { id: "nb-journal", title: "Journal", emoji: "", authUserId: "0" });
   step('select the notebook from the empty sidebar (account 0 kept as "0")');
+
+  // Opening the selector again shows the list that was read for it: no request, and no "Loading notebooks…".
+  const openSelector = `
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    clearNotices();
+    const open = async () => {
+      view.querySelector(".extendlm-notebook-button").click();
+      const count = await wait(() => q(".prompt .suggestion-item").length || null);
+      for (const bg of q(".modal-container .modal-bg")) bg.click();
+      await wait(() => q(".prompt").length === 0);
+      return count;
+    };
+    const first = await open();
+    const second = await open();
+    return { first, second, loading: notices().filter((text) => /Loading notebooks/.test(text)).length, notebook: plugin.settings.notebook.id };
+  `;
+  const listReads = server.state.calls.list_notebooks || 0;
+  const reopened = await inObsidian(openSelector);
+  assert.deepEqual(reopened, { first: 4, second: 4, loading: 0, notebook: "nb-journal" });
+  assert.equal((server.state.calls.list_notebooks || 0) - listReads, 0, "the selector read the list of notebooks again");
+  // The button next to the selector reads the list now: a notebook renamed in the browser gets its new name,
+  // and the selector then shows that list without another request.
+  server.state.notebooks["0"].find((notebook) => notebook.id === "nb-journal").title = "Journal 2027";
+  const pressReload = `
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    clearNotices();
+    const button = view.querySelector('.extendlm-chat-header [aria-label="Read the list of notebooks again"]');
+    button.click();
+    const said = await wait(() => notices().find((text) => /Notebook list read again/.test(text)), 15000);
+    await wait(() => !button.disabled);
+    return { said, label: view.querySelector(".extendlm-notebook-label").innerText, saved: plugin.settings.notebook.title, buttons: [...view.querySelectorAll(".extendlm-chat-header > button")].map((el) => el.getAttribute("aria-label")) };
+  `;
+  const readsBeforePress = server.state.calls.list_notebooks || 0;
+  const pressed = await inObsidian(pressReload);
+  assert.deepEqual(pressed, { said: "Notebook list read again: 3 notebooks.", label: "Journal 2027", saved: "Journal 2027", buttons: ["Choose notebook", "Read the list of notebooks again", "New notebook…", "Save notebook to vault"] });
+  assert.equal((server.state.calls.list_notebooks || 0) - readsBeforePress, 2);
+  const readsAfterPress = server.state.calls.list_notebooks || 0;
+  assert.deepEqual((({ first, second }) => [first, second])(await inObsidian(openSelector)), [4, 4]);
+  assert.equal((server.state.calls.list_notebooks || 0) - readsAfterPress, 0);
+  server.state.notebooks["0"].find((notebook) => notebook.id === "nb-journal").title = "Journal";
+  assert.equal((await inObsidian(pressReload)).label, "Journal");
+  step("the notebook selector opens again without reading the notebooks again; its button reads them now");
+
+  // The account at the top of the sidebar: switching it switches the sidebar, each account keeps its notebook,
+  // and a notebook that was just selected shows its latest conversation from Gemini Notebook.
+  // Its one source was added in the browser: no file of this vault stands behind it.
+  server.state.notebooks["1"][0].sources.push({ id: "src-memo", title: "Memo", content: "# Memo\n\nThe launch moved to March.\n\nEverything else stays as planned." });
+  server.state.chats["nb-work"] = {
+    conversation_id: "conv-work",
+    turns: [{ question: "Asked at work?", answer: "Yes, at work [1].", citations: [{ index: 0, citation_number: 1, source_ids: ["src-memo"], source_start: 0, source_end: 10, source_text: "The launch moved to March", answer_ranges: [] }], citation_mappings: [] }],
+  };
+  const switching = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const accountSelect = () => view.querySelector(".extendlm-account select");
+    const label = () => view.querySelector(".extendlm-notebook-label").innerText;
+    const questions = () => [...view.querySelectorAll(".extendlm-question")].map((el) => el.innerText);
+    const use = async (id) => { const select = accountSelect(); select.value = id; select.dispatchEvent(new Event("change")); await wait(() => plugin.settings.accountId === id, 15000); await sleep(500); };
+    clearNotices();
+    const start = { account: accountSelect().value, notebook: label(), row: [...view.querySelectorAll(".extendlm-account-row > *")].map((el) => (el.tagName === "BUTTON" ? el.getAttribute("aria-label") : el.className)) };
+    // The second account has no notebook yet: the sidebar asks to select one, and offers that account's notebooks.
+    await use("1");
+    const select = await wait(() => view.querySelector(".extendlm-empty button.extendlm-select-notebook"));
+    const other = { account: accountSelect().value, notebook: plugin.settings.notebook ?? null, button: !!select, footer: view.querySelector(".extendlm-footer").isShown(), notice: notices().find((text) => /Google account/.test(text)) };
+    select.click();
+    const offered = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items.map((item) => item.innerText) : null; });
+    // While the conversation is read the chat shows a spinner with a line that says so.
+    const seen = { spinner: false, line: "" };
+    const watcher = new MutationObserver(() => {
+      const row = view.querySelector(".extendlm-feed .extendlm-chat-loading");
+      if (row && row.querySelector(".extendlm-spinner")) { seen.spinner = true; seen.line = row.innerText.trim(); }
+    });
+    watcher.observe(view, { childList: true, subtree: true });
+    q(".prompt .suggestion-item").find((item) => item.innerText.includes("Work")).click();
+    await wait(() => plugin.settings.notebook && plugin.settings.notebook.id === "nb-work");
+    // No click on "Restore": the conversation the browser holds for the notebook is there.
+    const loaded = await wait(() => (questions().length ? questions() : null), 20000);
+    await wait(() => plugin.savedChat("nb-work").turns.length === 1, 15000);
+    watcher.disconnect();
+    const work = { spinner: seen, spinnersLeft: view.querySelectorAll(".extendlm-chat-loading").length, saved: plugin.settings.notebook, loaded, answers: view.querySelectorAll(".extendlm-answer:not(.is-pending)").length, kept: plugin.savedChat("nb-work").turns.length, modals: q(".modal").length, restoredNotice: notices().some((text) => /Loaded/.test(text)) };
+    // The citation's number is a link although its source is not from this vault: a click shows the cited text.
+    const marker = view.querySelector(".extendlm-answer-text button.extendlm-cite-link");
+    const cited = { label: marker ? marker.getAttribute("aria-label") : null, title: null, passage: null, inVault: null };
+    if (marker) {
+      marker.click();
+      const shown = await wait(() => q(".modal.extendlm-citation-modal")[0], 15000);
+      cited.title = shown ? shown.querySelector(".modal-title").innerText : null;
+      cited.passage = shown ? shown.querySelector(".extendlm-cited-quote").innerText : null;
+      cited.inVault = shown ? (shown.querySelector(".extendlm-cited-vault")?.innerText ?? null) : null;
+      for (const bg of q(".modal-container .modal-bg")) bg.click();
+      await wait(() => q(".modal.extendlm-citation-modal").length === 0);
+    }
+    // Back to the first account: the notebook it had is in use again, with its own (empty) chat.
+    await use("0");
+    const back = { account: accountSelect().value, notebook: label(), saved: plugin.settings.notebook.id, questions: questions().length };
+    await use("1");
+    const again = { notebook: label(), questions: await wait(() => (questions().length ? questions() : null), 15000) };
+    await use("0");
+    return { start, other, offered, work, cited, back, again, end: [plugin.settings.accountId, plugin.settings.notebook.id] };
+  `);
+  assert.deepEqual(switching.start, { account: "0", notebook: "Journal", row: ["extendlm-account", "Read the Google accounts and notebooks from your browser again"] });
+  assert.deepEqual(switching.other, { account: "1", notebook: null, button: true, footer: false, notice: "Google account: Google account 2" });
+  // Only the second account's notebook is offered, after the entry that makes a new one.
+  assert.deepEqual([switching.offered.length, switching.offered[0], switching.offered[1].startsWith("Work")], [2, "+ New notebook…", true]);
+  assert.deepEqual(switching.work, { spinner: { spinner: true, line: "Loading the chat from Gemini Notebook…" }, spinnersLeft: 0, saved: { id: "nb-work", title: "Work", emoji: "", authUserId: "1" }, loaded: ["Asked at work?"], answers: 1, kept: 1, modals: 0, restoredNotice: false });
+  // Not from this vault: no location is named.
+  assert.deepEqual(switching.cited, { label: "Memo", title: "Memo", passage: "The launch moved to March", inVault: null });
+  assert.deepEqual(switching.back, { account: "0", notebook: "Journal", saved: "nb-journal", questions: 0 });
+  assert.deepEqual(switching.again, { notebook: "Work", questions: ["Asked at work?"] });
+  assert.deepEqual(switching.end, ["0", "nb-journal"]);
+  // The button reads the browser's accounts again: one that was signed in since is listed, and gone when it signs out.
+  server.state.users.push({ auth_user_id: "2", is_selected: false, email: "third@example.com" });
+  const reread = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const names = () => [...view.querySelectorAll(".extendlm-account select option")].map((option) => option.text);
+    const before = names();
+    view.querySelector(".extendlm-account-row button").click();
+    await wait(() => names().length === 3, 15000);
+    return { before, after: names(), inUse: view.querySelector(".extendlm-account select").value };
+  `);
+  server.state.users.pop();
+  const rereadBack = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const names = () => [...view.querySelectorAll(".extendlm-account select option")].map((option) => option.text);
+    view.querySelector(".extendlm-account-row button").click();
+    await wait(() => names().length === 2, 15000);
+    return names();
+  `);
+  delete server.state.chats["nb-work"];
+  assert.deepEqual(reread, { before: ["first@example.com", "Google account 2"], after: ["first@example.com", "Google account 2", "third@example.com"], inUse: "0" });
+  assert.deepEqual(rereadBack, ["first@example.com", "Google account 2"]);
+  // The button also had the lists of notebooks forgotten: the selector reads the account's list anew, once.
+  const readsAfterReload = server.state.calls.list_notebooks || 0;
+  const afterReload = await inObsidian(openSelector);
+  const readsForOneOpening = (server.state.calls.list_notebooks || 0) - readsAfterReload;
+  assert.deepEqual([afterReload.first, afterReload.second], [4, 4]);
+  // Three notebooks, two to a page: one reading of the list is two calls, for the first opening only.
+  assert.equal(readsForOneOpening, 2);
+  step("the account at the top of the sidebar switches the sidebar; a selected notebook loads its latest conversation");
+
+  // A new notebook: the dialog stays open with a spinner while Gemini Notebook makes it, then a message says
+  // that it was made. It is in the selector at once, without the list being read again.
+  const created = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const use = async (id) => { const select = view.querySelector(".extendlm-account select"); select.value = id; select.dispatchEvent(new Event("change")); await wait(() => plugin.settings.accountId === id, 15000); await sleep(500); };
+    const listReads = async () => (await requestUrl({ url: ${JSON.stringify(server.origin)} + "/__state" })).json.calls.list_notebooks || 0;
+    const offered = async () => {
+      view.querySelector(".extendlm-notebook-button").click();
+      const names = await wait(() => { const items = q(".prompt .suggestion-item"); return items.length ? items.map((item) => item.innerText.split("·")[0].trim()) : null; });
+      for (const bg of q(".modal-container .modal-bg")) bg.click();
+      await wait(() => q(".prompt").length === 0);
+      return names;
+    };
+    await use("1");
+    const before = await offered();
+    const readsBefore = await listReads();
+    clearNotices();
+    view.querySelector('.extendlm-chat-header [aria-label="New notebook…"]').click();
+    const dialog = await wait(() => q(".modal").find((modal) => modal.querySelector(".modal-title")?.innerText === "New notebook"), 15000);
+    const input = dialog.querySelector(".extendlm-prompt-input");
+    input.value = "Plans";
+    input.dispatchEvent(new Event("input"));
+    const seen = { spinner: false, line: "", waiting: false };
+    const watcher = new MutationObserver(() => {
+      if (!dialog.querySelector(".extendlm-prompt-status .extendlm-spinner")) return;
+      seen.spinner = true;
+      seen.line = dialog.querySelector(".extendlm-prompt-status").innerText.trim();
+      seen.waiting = input.disabled && [...dialog.querySelectorAll("button")].filter((button) => button.innerText).every((button) => button.disabled);
+    });
+    watcher.observe(dialog, { childList: true, subtree: true });
+    [...dialog.querySelectorAll("button")].find((button) => button.innerText === "Create").click();
+    const message = await wait(() => q(".modal.extendlm-message")[0], 30000);
+    watcher.disconnect();
+    const said = { title: message.querySelector(".modal-title").innerText, text: message.querySelector("p").innerText, promptGone: !q(".modal").some((modal) => modal.querySelector(".modal-title")?.innerText === "New notebook") };
+    [...message.querySelectorAll("button")].find((button) => button.innerText === "OK").click();
+    await wait(() => q(".modal").length === 0);
+    const inUse = { title: plugin.settings.notebook.title, account: plugin.settings.notebook.authUserId, label: view.querySelector(".extendlm-notebook-label").innerText, toasts: notices().filter((text) => /^Notebook: /.test(text)).length };
+    const after = await offered();
+    const reads = (await listReads()) - readsBefore;
+    await use("0");
+    return { before, seen, said, inUse, after, reads, end: plugin.settings.notebook.id };
+  `);
+  assert.deepEqual(created.before, ["+ New notebook…", "Work"]);
+  assert.deepEqual(created.seen, { spinner: true, line: "Creating the notebook…", waiting: true });
+  assert.deepEqual(created.said, { title: "Notebook created", text: "“Plans” was created in Gemini Notebook and is now the notebook in use.", promptGone: true });
+  assert.deepEqual(created.inUse, { title: "Plans", account: "1", label: "Plans", toasts: 0 });
+  assert.deepEqual([created.after, created.reads, created.end], [["+ New notebook…", "Plans", "Work"], 0, "nb-journal"]);
+  assert.ok(server.state.notebooks["1"].some((notebook) => notebook.title === "Plans"), "the notebook was not made on the server");
+  step("a new notebook: the dialog waits with a spinner, a message says it was made, and the selector has it");
 
   const sendCurrent = `
     clearNotices();
@@ -244,18 +435,43 @@ try {
   assert.ok(server.state.questions[1].conversation_id, "the follow-up did not continue the conversation");
   step("ask in the sidebar, with citations and a follow-up");
 
+  // A citation shows the text it stands for, and says where its source is in the vault. Only that: the source
+  // is not read, and no note is opened, so the file that is open stays open.
+  const sourceReads = server.state.calls.get_notebook_source || 0;
   const jump = await inObsidian(`
     const marker = q(".extendlm-answer-text button.extendlm-cite-link")[0];
-    const expected = marker.getAttribute("aria-label");
     await app.workspace.getLeaf(false).openFile(note("Exported"));
+    const before = app.workspace.getActiveFile().path;
     marker.click();
-    await wait(() => app.workspace.getActiveFile()?.path === expected);
-    return { expected, opened: app.workspace.getActiveFile()?.path, label: marker.textContent };
+    const shown = await wait(() => q(".modal.extendlm-citation-modal")[0], 15000);
+    await sleep(300);
+    const viewer = {
+      label: marker.textContent,
+      tip: marker.getAttribute("aria-label"),
+      heading: shown.querySelector(".extendlm-section-label").innerText,
+      passage: shown.querySelector(".extendlm-cited-quote").innerText,
+      inVault: shown.querySelector(".extendlm-cited-vault")?.innerText ?? null,
+      buttons: [...shown.querySelectorAll(".modal-content button")].length,
+      sourceText: shown.querySelectorAll(".extendlm-source-text, .markdown-rendered").length,
+    };
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await wait(() => q(".modal.extendlm-citation-modal").length === 0);
+    return { ...viewer, before, after: app.workspace.getActiveFile().path };
   `);
-  assert.equal(jump.label, "[1]");
-  assert.equal(jump.opened, jump.expected);
-  assert.equal(jump.opened, FOLDER + "/" + journal()[0].title + ".md");
-  step("click an answer citation to open its linked vault file");
+  const citedFile = FOLDER + "/" + journal()[0].title + ".md";
+  assert.deepEqual(jump, {
+    label: "[1]",
+    tip: citedFile,
+    heading: "Cited passage",
+    passage: "quoted text",
+    inVault: "This source is in your vault: " + citedFile,
+    buttons: 0,
+    sourceText: 0,
+    before: FOLDER + "/Exported.md",
+    after: FOLDER + "/Exported.md",
+  });
+  assert.equal((server.state.calls.get_notebook_source || 0) - sourceReads, 0, "the citation read its source");
+  step("click an answer citation to see the cited text, without reading its source or opening its vault file");
 
   const panels = await inObsidian(`
     clearNotices();
@@ -271,6 +487,7 @@ try {
     await sleep(300);
     tab("chat").click();
     await askInChat(view, "Only some sources?", 3);
+    const chatRow = { languageChoice: view.querySelectorAll(".extendlm-chat-language").length, maxLength: view.querySelector(".extendlm-input").maxLength };
     tab("sources").click();
     (await wait(() => view.querySelector(".extendlm-source input"))).click();
     await sleep(300);
@@ -287,13 +504,18 @@ try {
     const kinds = view.querySelectorAll(".extendlm-kind").length;
     const panesOnStudio = shownPanes();
     tab("chat").click();
-    return { status, sources, pendingText, job: { status: job.status, path: job.path }, saved, artifacts, tabs, kinds, panes: [panesOnSources, panesOnStudio, shownPanes()] };
+    return { status, sources, pendingText, job: { status: job.status, path: job.path }, saved, artifacts, tabs, kinds, panes: [panesOnSources, panesOnStudio, shownPanes()], chatRow, remembered: plugin.settings.outputLanguage };
   `);
   assert.equal(panels.status, "Connected to your browser");
   assert.equal(panels.sources.length, 3);
   assert.ok(panels.sources.some((row) => row.endsWith("Note")), "the note is not marked in the source list");
   // Two sources and a note are listed and one source is off: only the other source is named, never the note.
   assert.equal(server.state.questions[2].source_ids.length, 1);
+  // The chat has no language choice: a question goes to the notebook exactly as it was written.
+  assert.deepEqual(panels.chatRow, { languageChoice: 0, maxLength: 10000 });
+  assert.equal(server.state.questions[2].question, "Only some sources?");
+  // The mind map above was made in English: that is where the next Generate dialog starts.
+  assert.equal(panels.remembered, "en");
   assert.match(panels.pendingText, /1 Studio item is being made/);
   assert.equal(panels.job.status, "saved");
   assert.match(panels.job.path, /^ExtendLM plugin test\/.+\.md$/);
@@ -473,9 +695,16 @@ try {
     // The dialog for an audio overview offers what Gemini Notebook's own dialog offers, row by row.
     [...view.querySelectorAll(".extendlm-kind")].find((button) => button.innerText.trim() === "Audio").click();
     const genDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
-    const dropdowns = () => [...genDialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select")).map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
+    const dropdowns = () => [...genDialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select") && item.querySelector(".setting-item-name").innerText !== "Language").map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
     const pick = async (name, value) => { const select = [...genDialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === name).querySelector("select"); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
     const audioDialog = { deepDive: dropdowns().slice(1) };
+    // The language is a list of Gemini Notebook's languages; "Long" is for English only.
+    const languageSelect = () => [...genDialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === "Language").querySelector("select");
+    const languageState = () => ({ count: languageSelect().options.length, chosen: languageSelect().selectedOptions[0].text });
+    audioDialog.language = languageState();
+    await pick("Language", "de");
+    audioDialog.german = dropdowns().slice(1);
+    await pick("Language", "en");
     await pick("Format", "brief");
     audioDialog.brief = dropdowns().slice(1);
     await pick("Format", "immersive");
@@ -487,8 +716,12 @@ try {
     const otherDialogs = { video: between(rowNames(), "What to make", "Instructions"), videoFormats: dropdowns()[1] };
     await pick("Visual style", "custom");
     otherDialogs.videoCustom = between(rowNames(), "What to make", "Instructions");
+    // A Short video takes fewer languages and has English variants: Thai gives way to the usual language.
+    await pick("Language", "th");
+    otherDialogs.thai = languageState();
     await pick("Format", "vertical");
     otherDialogs.videoShort = between(rowNames(), "What to make", "Instructions");
+    otherDialogs.shortLanguage = { ...languageState(), last: [...languageSelect().options].slice(-3).map((option) => option.text), thai: [...languageSelect().options].some((option) => option.value === "th") };
     await pick("What to make", "quiz");
     otherDialogs.quiz = between(rowNames(), "What to make", "Instructions").slice(2);
     otherDialogs.quizCount = between(rowNames(), "What to make", "Instructions")[0];
@@ -554,12 +787,16 @@ try {
     deepDive: ["Format: Deep dive/Brief/Immersive", "Length: Default/Short/Long"],
     brief: ["Format: Deep dive/Brief/Immersive"],
     immersive: ["Format: Deep dive/Brief/Immersive", "Length: 5 minutes/10 minutes/20 minutes/30 minutes/40 minutes"],
+    language: { count: 80, chosen: "English" },
+    german: ["Format: Deep dive/Brief/Immersive", "Length: Default/Short"],
   });
   assert.deepEqual(studioSave.otherDialogs, {
     video: ["Format", "Visual style", "Review producer notes"],
     videoFormats: "Format: Explainer/Short",
     videoCustom: ["Format", "Visual style", "Custom visual style", "Review producer notes"],
+    thai: { count: 80, chosen: "ไทย" },
     videoShort: ["Format", "Review producer notes"],
+    shortLanguage: { count: 72, chosen: "English", last: ["English (Australia)", "English (India)", "English (United Kingdom)"], thai: false },
     quiz: ["Include images", "Question types"],
     quizCount: "Number of questions",
     quizTypes: ["Multiple choice:true", "Multiple select:true", "Fill in the blank:false", "Short answer:false"],
@@ -591,11 +828,15 @@ try {
     };
     const builtIn = { audio: keys("audio"), quiz: keys("quiz") };
     const read = await readAgain();
-    // Fresh: opening the dialog does not ask the server again.
+    // Fresh: opening the dialog does not ask the server again. It starts at the language used last.
+    const usedLast = plugin.settings.outputLanguage;
+    plugin.settings.outputLanguage = "pt-BR";
     plugin.openGenerate("audio");
     const dialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
-    const dropdowns = () => [...dialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select")).map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
+    const dropdowns = () => [...dialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select") && item.querySelector(".setting-item-name").innerText !== "Language").map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
     const first = dropdowns().slice(1);
+    const startsAt = [...dialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === "Language").querySelector("select").selectedOptions[0].text;
+    plugin.settings.outputLanguage = usedLast;
     const format = [...dialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === "Format").querySelector("select");
     format.value = "roundtable";
     format.dispatchEvent(new Event("change"));
@@ -604,7 +845,7 @@ try {
     for (const bg of q(".modal-container .modal-bg")) bg.click();
     await sleep(300);
     const withConfig = { audio: keys("audio"), quiz: keys("quiz") };
-    return { builtIn, read, first, second, withConfig };
+    return { builtIn, read, first, second, withConfig, startsAt };
   `);
   const readsWithConfig = server.state.studioConfigReads;
   server.state.studioConfig = null;
@@ -622,6 +863,7 @@ try {
     first: ["Format: Deep dive/Roundtable show"],
     second: ["Format: Deep dive/Roundtable show", "Pace: Calm/Quick"],
     withConfig: { audio: ["format", "pace"], quiz: ["count", "difficulty", "include_images", "question_types"] },
+    startsAt: "português (Brasil)",
   });
   assert.deepEqual(unpublished, { audio: ["format", "length", "duration_minutes"], kept: true });
   step("the Generate dialog follows the options ExtendLM publishes, and the built-in ones without them");
@@ -974,15 +1216,18 @@ try {
   assert.equal(remote.content, "Changed online.");
   step("keep both copies on conflict by default");
 
-  const settings = await inObsidian(`
+  const settingsTab = await inObsidian(`
     app.setting.open();
     app.setting.openTabById("extendlm");
     await sleep(800);
     const names = [...app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name")].map((el) => el.innerText);
     app.setting.close();
-    return names;
+    return { names };
   `);
-  assert.equal(settings.length, 13);
+  const settings = settingsTab.names;
+  // The language of a Studio item is chosen in the Generate dialog only.
+  assert.equal(settings.length, 12);
+  assert.ok(!settings.some((name) => /language/i.test(name)), "the settings tab still has a language row");
   assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
   step("settings tab lists its rows");

@@ -3,7 +3,7 @@ import { Modal, Notice, Setting, type App } from "obsidian";
 import { hasMessage, localeCode, t, tCount, type MessageKey } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { configLabel, readableId } from "../studioConfig";
-import { missingText, optionDefault, optionValues, pickedValues, shownOptions, type StudioKindInfo, type StudioOption } from "../studioKinds";
+import { matchLanguage, missingText, optionDefault, optionValues, pickedValues, shownOptions, type StudioKindInfo, type StudioLanguage, type StudioOption } from "../studioKinds";
 import { FolderSuggest } from "./fileSuggest";
 
 const defaults = (info: StudioKindInfo): Record<string, string> => Object.fromEntries(info.options.map((option) => [option.key, optionDefault(option)]));
@@ -19,6 +19,8 @@ export class GenerateModal extends Modal {
   private folder: string;
   /** The rows of the kind's options; they follow the format and the language that are chosen. */
   private optionsEl: HTMLElement | null = null;
+  /** The language row; its list follows the kind and the format. */
+  private languageEl: HTMLElement | null = null;
 
   constructor(
     app: App,
@@ -60,10 +62,50 @@ export class GenerateModal extends Modal {
     return this.text("studio_value_" + value, value);
   }
 
-  /** The option rows that apply to what is chosen, each with the values on offer right now. */
+  /**
+   * The languages this kind takes with what is chosen. A language it does not take gives way to the usual
+   * one, and that to English.
+   */
+  private languages(): StudioLanguage[] {
+    const languages = this.plugin.studioLanguages(this.info.kind, this.options);
+    if (languages.length > 0 && !languages.some((language) => language.code === this.language)) {
+      this.language = matchLanguage(languages, this.language) ?? matchLanguage(languages, this.plugin.outputLanguage()) ?? matchLanguage(languages, "en") ?? languages[0].code;
+    }
+    return languages;
+  }
+
+  private renderLanguage(): void {
+    const el = this.languageEl;
+    if (!el) return;
+    el.empty();
+    const languages = this.languages();
+    new Setting(el)
+      .setName(t("generate_language"))
+      .setDesc(t("generate_language_desc"))
+      .addDropdown((dropdown) => {
+        // Without a list, or with a language the list lacks, the code itself is the choice.
+        if (!languages.some((language) => language.code === this.language)) dropdown.addOption(this.language, this.language);
+        for (const language of languages) dropdown.addOption(language.code, language.name);
+        dropdown.setValue(this.language).onChange((value) => {
+          this.language = value;
+          // Some choices depend on the language: the option rows are drawn again.
+          this.renderOptionRows();
+        });
+      });
+  }
+
+  /** The language and the option rows: each depends on the other (a format has its languages, a language its lengths). */
   private renderOptions(): void {
+    this.renderLanguage();
+    this.renderOptionRows();
+  }
+
+  /** The option rows that apply to what is chosen, each with the values on offer right now. */
+  private renderOptionRows(): void {
     const el = this.optionsEl;
     if (!el) return;
+    // The language is settled first: an option's values can depend on it.
+    this.languages();
     el.empty();
     for (const option of shownOptions(this.info, this.options)) {
       const row = new Setting(el).setName(this.text(option.label ?? "studio_option_" + option.key, option.key));
@@ -134,7 +176,6 @@ export class GenerateModal extends Modal {
       });
     });
     this.optionsEl = el.createDiv();
-    this.renderOptions();
     new Setting(el)
       .setName(t("generate_prompt"))
       .setDesc(t("generate_prompt_desc"))
@@ -144,16 +185,8 @@ export class GenerateModal extends Modal {
         area.inputEl.rows = 3;
         area.inputEl.addClass("extendlm-generate-prompt");
       });
-    new Setting(el)
-      .setName(t("generate_language"))
-      .setDesc(t("generate_language_desc"))
-      .addText((text) =>
-        text.setValue(this.language).onChange((value) => {
-          this.language = value.trim();
-          // Some choices depend on the language; only the option rows are drawn again, the field keeps its focus.
-          this.renderOptions();
-        }),
-      );
+    this.languageEl = el.createDiv();
+    this.renderOptions();
     new Setting(el)
       .setName(t("generate_folder"))
       .setDesc(t("generate_folder_desc") + " " + t("folder_hint"))
@@ -169,10 +202,6 @@ export class GenerateModal extends Modal {
         .onClick(async () => {
           if (this.info.promptRequired && !this.prompt.trim()) {
             new Notice(t("generate_prompt_required"));
-            return;
-          }
-          if (!this.plugin.isLanguageCode(this.language)) {
-            new Notice(t("generate_language_invalid"));
             return;
           }
           if (missingText(this.info, this.options)) {

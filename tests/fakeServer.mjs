@@ -128,6 +128,8 @@ export const startFakeServer = async (port = 0) => {
     addedTexts: {},
     uploads: {},
     counters: { registrations: 0, refreshes: 0, toolCalls: 0, taskPolls: 0 },
+    // tool name → how often it was called
+    calls: {},
     clients: {},
     codes: {},
     grants: {},
@@ -444,6 +446,7 @@ export const startFakeServer = async (port = 0) => {
       return send(res, 403, "MCP authorization requires additional scope", { "WWW-Authenticate": challenge("error=\"insufficient_scope\", scope=\"" + all + "\", ") });
     }
     state.counters.toolCalls++;
+    state.calls[params.name] = (state.calls[params.name] || 0) + 1;
     const args = params.arguments || {};
     if (state.planLimitReached && !["extension_status", "list_notebook_users"].includes(params.name)) {
       return rpcJson(res, message.id, { isError: true, content: [{ type: "text", text: "The ExtendLM plan's limit of 500 MCP actions this month has been reached. It resets on January 1. Upgrade ExtendLM or add the MCP add-on to continue." }] });

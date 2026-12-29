@@ -4,7 +4,13 @@ import { normalizeMath } from "./mathText";
 import type { Citation } from "./mcp/api";
 import type { SavedTurn } from "./settings";
 
+/** How much of a cited text the list under an answer and a saved note show. */
 export const QUOTE_MAX_CHARS = 260;
+/** How much of it is kept, for the dialog a click on the citation opens. Gemini Notebook's own are up to 4,000. */
+export const QUOTE_KEEP_CHARS = 4000;
+
+/** The beginning of a cited text, for a list. */
+export const shortQuote = (quote: string): string => (quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote);
 
 type SavedCitation = SavedTurn["citations"][number];
 
@@ -29,7 +35,7 @@ export const toSavedTurn = (
         number: citation.number,
         sourceIds: citation.sourceIds.map(vaultId),
         title: citation.sourceIds.map((id) => titles.get(id)).find((name) => !!name) ?? "",
-        quote: quote.length > QUOTE_MAX_CHARS ? quote.slice(0, QUOTE_MAX_CHARS) + "…" : quote,
+        quote: quote.length > QUOTE_KEEP_CHARS ? quote.slice(0, QUOTE_KEEP_CHARS) + "…" : quote,
       };
     }),
 });
@@ -51,7 +57,7 @@ export const chatMarkdown = (intro: string, turns: readonly SavedTurn[], linkFor
     const sources = [...new Map(turn.citations.map((citation) => [citation.number, citation])).values()]
       .map((citation) => {
         const name = linkFor(citation) ?? citation.title;
-        const quote = citation.quote.replace(/\s+/g, " ").trim();
+        const quote = shortQuote(citation.quote.replace(/\s+/g, " ").trim());
         return name || quote ? "[" + citation.number + "] " + [name, quote].filter(Boolean).join(": ") : "";
       })
       .filter(Boolean);

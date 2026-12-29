@@ -39,9 +39,27 @@ export interface StudioOption {
   valueWhen?: Readonly<Record<string, StudioCondition>>;
 }
 
+/** A language an item can be made in, with the name Gemini Notebook shows for it. */
+export interface StudioLanguage {
+  code: string;
+  name: string;
+}
+
+/** What a kind changes in the list of languages, with the choices it applies to: languages it lacks, and its own. */
+export interface StudioLanguageRule {
+  kind: StudioKind;
+  when?: StudioCondition;
+  remove: string[];
+  add: StudioLanguage[];
+}
+
 export interface StudioConfig {
   /** The options of each kind the file names; a kind it leaves out keeps the built-in ones. */
   kinds: Partial<Record<StudioKind, StudioOption[]>>;
+  /** The languages on offer, in the order shown; absent: the built-in list. */
+  languages?: StudioLanguage[];
+  /** Absent: the built-in rules. An empty list: no rules. */
+  languageRules?: StudioLanguageRule[];
   /** Texts for options and values this plugin version has none for: language code → text key → text. */
   labels: Record<string, Record<string, string>>;
 }
@@ -60,6 +78,11 @@ const MAX_OPTIONS = 16;
 const MAX_VALUES = 60;
 const MAX_TEXT_LENGTH = 10_000;
 const MAX_LABELS = 400;
+const MAX_LANGUAGES = 300;
+const MAX_LANGUAGE_NAME = 60;
+const MAX_LANGUAGE_RULES = 20;
+/** A name is shown as it is: no control characters in it. */
+const hasControl = (text: string): boolean => [...text].some((char) => (char.codePointAt(0) ?? 0) < 32 || char.codePointAt(0) === 127);
 const MAX_LABEL_CHARS = 300;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -149,6 +172,33 @@ const options = (value: unknown): StudioOption[] | null => {
   return list.every((item) => named(item.sentWhen) && named(item.shownWhen) && Object.values(item.valueWhen ?? {}).every(named)) ? list : null;
 };
 
+const languageList = (value: unknown, mayBeEmpty: boolean): StudioLanguage[] | null => {
+  if (!Array.isArray(value) || value.length > MAX_LANGUAGES || (value.length === 0 && !mayBeEmpty)) return null;
+  const list: StudioLanguage[] = [];
+  for (const item of value as unknown[]) {
+    if (!isRecord(item) || typeof item.code !== "string" || !LANGUAGE.test(item.code) || typeof item.name !== "string") return null;
+    const name = item.name.trim();
+    if (!name || name.length > MAX_LANGUAGE_NAME || hasControl(name) || list.some((other) => other.code === item.code)) return null;
+    list.push({ code: item.code, name });
+  }
+  return list;
+};
+
+const languageRules = (value: unknown): StudioLanguageRule[] | null => {
+  if (!Array.isArray(value) || value.length > MAX_LANGUAGE_RULES) return null;
+  const rules: StudioLanguageRule[] = [];
+  for (const item of value as unknown[]) {
+    if (!isRecord(item) || typeof item.kind !== "string" || !(STUDIO_KIND_NAMES as readonly string[]).includes(item.kind)) return null;
+    const when = item.when === undefined ? undefined : condition(item.when);
+    const remove = item.remove === undefined ? [] : strings(item.remove, LANGUAGE, MAX_LANGUAGES);
+    const add = item.add === undefined ? [] : languageList(item.add, true);
+    // A rule cannot hang on the language it is about to decide.
+    if (when === null || !remove || !add || (when && Object.hasOwn(when, "language"))) return null;
+    rules.push({ kind: item.kind as StudioKind, ...(when ? { when } : {}), remove, add });
+  }
+  return rules;
+};
+
 const labels = (value: unknown): StudioConfig["labels"] => {
   const read: StudioConfig["labels"] = {};
   if (!isRecord(value)) return read;
@@ -175,7 +225,13 @@ export const parseStudioConfig = (value: unknown): StudioConfig | null => {
     const read = options(value.kinds[kind]);
     if (read) kinds[kind] = read;
   }
-  return { kinds, labels: labels(value.labels) };
+  const config: StudioConfig = { kinds, labels: labels(value.labels) };
+  // A list or rules that are not well formed are left out: the built-in ones stay in use.
+  const languages = value.languages === undefined ? null : languageList(value.languages, false);
+  if (languages) config.languages = languages;
+  const rules = value.languageRules === undefined ? null : languageRules(value.languageRules);
+  if (rules) config.languageRules = rules;
+  return config;
 };
 
 /** A text as JSON, or undefined when it is not JSON at all. */

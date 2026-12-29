@@ -139,17 +139,6 @@ export class SettingsTab extends PluginSettingTab {
           ),
       },
       {
-        name: t("settings_language_name"),
-        desc: () => t("settings_language_desc"),
-        build: (setting) =>
-          setting.addText((text) =>
-            text.setValue(plugin.settings.outputLanguage).onChange(async (value) => {
-              plugin.settings.outputLanguage = value.trim();
-              await plugin.saveSettings();
-            }),
-          ),
-      },
-      {
         name: t("settings_studio_folder_name"),
         desc: () => t("settings_studio_folder_desc"),
         build: (setting) =>

@@ -22,6 +22,7 @@ export interface FakeServer {
     studioConfig: unknown;
     studioConfigReads: number;
     counters: { registrations: number; refreshes: number; toolCalls: number; taskPolls: number };
+    calls: Record<string, number>;
     grants: Record<string, { accessExpiresAt: number; revoked: boolean; scope: string }>;
     requests: { method: string; name: string }[];
   };

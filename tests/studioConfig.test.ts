@@ -20,7 +20,7 @@ import {
   STUDIO_CONFIG_RETRY_MS,
   studioConfigUrl,
 } from "../src/studioConfigLoader";
-import { BUILT_IN_STUDIO_CONFIG, optionValues, requestOptions, shownOptions, STUDIO_KINDS, studioKindsFrom } from "../src/studioKinds";
+import { BUILT_IN_STUDIO_CONFIG, languagesFor, matchLanguage, optionValues, requestOptions, shownOptions, STUDIO_KINDS, studioKindsFrom } from "../src/studioKinds";
 import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
 import { fetchHttp } from "./helpers";
 
@@ -45,7 +45,8 @@ describe("the built-in Studio config", () => {
     expect(config).not.toBeNull();
     expect(Object.keys(config!.kinds).sort()).toEqual(Object.keys((published as { kinds: object }).kinds).sort());
     // And the copy that ships is the same, so a new install starts with what the website says.
-    expect(config!.kinds).toEqual(BUILT_IN_STUDIO_CONFIG.kinds);
+    expect(config).toEqual(BUILT_IN_STUDIO_CONFIG);
+    expect(published).toEqual(builtIn);
   });
 });
 
@@ -58,6 +59,90 @@ describe("a Studio config that was read", () => {
     expect(parseStudioConfig({ schemaVersion: 2, kinds: {} })).toBeNull();
     expect(parseStudioConfig({ schemaVersion: 1, kinds: [] })).toBeNull();
     expect(parseStudioConfig({ schemaVersion: 1, kinds: {} })).toEqual({ kinds: {}, labels: {} });
+  });
+
+  it("offers Gemini Notebook's languages, and for a Short video the ones a Short takes", () => {
+    const all = languagesFor(null);
+    expect(all).toHaveLength(80);
+    expect(all).toEqual(builtIn.languages);
+    expect([all[0], all[9], all[79]]).toEqual([{ code: "af", name: "Afrikaans" }, { code: "en", name: "English" }, { code: "ja", name: "日本語" }]);
+    expect(new Set(all.map((language) => language.code)).size).toBe(80);
+    // Every kind takes the whole list, a video too while it is an Explainer.
+    for (const info of STUDIO_KINDS) expect(languagesFor(null, info.kind, {})).toEqual(all);
+    expect(languagesFor(null, "video", { format: "explainer" })).toEqual(all);
+    const short = languagesFor(null, "video", { format: "vertical" });
+    expect(short).toHaveLength(80 - 11 + 3);
+    for (const code of ["ceb", "ht", "gom", "la", "mai", "my", "nn", "or", "ps", "sd", "th"]) expect(short.some((language) => language.code === code), code).toBe(false);
+    expect(short.slice(-3)).toEqual([
+      { code: "en-AU", name: "English (Australia)" },
+      { code: "en-IN", name: "English (India)" },
+      { code: "en-GB", name: "English (United Kingdom)" },
+    ]);
+    expect(short.filter((language) => !all.some((other) => other.code === language.code))).toHaveLength(3);
+  });
+
+  it("finds the language of the list that a code from Obsidian or from a setting means", () => {
+    const all = languagesFor(null);
+    expect(matchLanguage(all, "de")).toBe("de");
+    expect(matchLanguage(all, "PT-br")).toBe("pt-BR");
+    // Obsidian writes these another way than Gemini Notebook.
+    expect([matchLanguage(all, "zh"), matchLanguage(all, "zh-TW"), matchLanguage(all, "pt"), matchLanguage(all, "no")]).toEqual(["zh-CN", "zh-TW", "pt-PT", "nb"]);
+    // A regional form the list lacks is its language.
+    expect([matchLanguage(all, "en-GB"), matchLanguage(all, "de-AT")]).toEqual(["en", "de"]);
+    expect(matchLanguage(languagesFor(null, "video", { format: "vertical" }), "en-GB")).toBe("en-GB");
+    expect([matchLanguage(all, "tlh"), matchLanguage(all, ""), matchLanguage([], "en"), matchLanguage(all, "constructor")]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("takes a published list of languages and its rules, and keeps the built-in ones when they are not well formed", () => {
+    const base = { schemaVersion: 1, kinds: {} };
+    const config = parseStudioConfig({
+      ...base,
+      languages: [{ code: "en", name: "English" }, { code: "tlh", name: "  tlhIngan Hol  " }, { code: "de", name: "Deutsch" }],
+      languageRules: [{ kind: "audio", when: { format: ["immersive"] }, remove: ["tlh"], add: [{ code: "en-GB", name: "English (United Kingdom)" }] }],
+    })!;
+    expect(config.languages).toEqual([{ code: "en", name: "English" }, { code: "tlh", name: "tlhIngan Hol" }, { code: "de", name: "Deutsch" }]);
+    expect(languagesFor(config).map((language) => language.code)).toEqual(["en", "tlh", "de"]);
+    expect(languagesFor(config, "audio", { format: "immersive" }).map((language) => language.code)).toEqual(["en", "de", "en-GB"]);
+    expect(languagesFor(config, "audio", { format: "brief" }).map((language) => language.code)).toEqual(["en", "tlh", "de"]);
+    // Its rules replace the built-in ones: a Short video has no rule here.
+    expect(languagesFor(config, "video", { format: "vertical" }).map((language) => language.code)).toEqual(["en", "tlh", "de"]);
+    // No rules at all is a valid choice; no list is not.
+    expect(parseStudioConfig({ ...base, languageRules: [] })!.languageRules).toEqual([]);
+    expect(languagesFor(parseStudioConfig({ ...base, languageRules: [] }), "video", { format: "vertical" })).toHaveLength(80);
+
+    const refusedLists: unknown[] = [
+      [],
+      "en",
+      [{ code: "en" }],
+      [{ code: "en", name: "" }],
+      [{ code: "en", name: "   " }],
+      [{ code: "english language", name: "English" }],
+      [{ code: "<en>", name: "English" }],
+      [{ code: "en", name: "English" }, { code: "en", name: "English again" }],
+      [{ code: "en", name: "x".repeat(61) }],
+      [{ code: "en", name: "Eng" + String.fromCharCode(10) + "lish" }],
+      Array.from({ length: 301 }, (_, index) => ({ code: "x" + String(index).padStart(3, "0").replace(/d/g, (digit) => "abcdefghij"[Number(digit)]), name: "Language" })),
+    ];
+    for (const languages of refusedLists) {
+      const read = parseStudioConfig({ ...base, languages })!;
+      expect(read.languages, JSON.stringify(languages).slice(0, 80)).toBeUndefined();
+      expect(languagesFor(read)).toHaveLength(80);
+    }
+    const refusedRules: unknown[] = [
+      "none",
+      [{ kind: "comic", remove: ["en"] }],
+      [{ kind: "video", when: {}, remove: ["en"] }],
+      [{ kind: "video", when: { language: ["en"] }, remove: ["en"] }],
+      [{ kind: "video", remove: "en" }],
+      [{ kind: "video", remove: ["not a code"] }],
+      [{ kind: "video", add: [{ code: "en-GB" }] }],
+      Array.from({ length: 21 }, () => ({ kind: "video", remove: ["en"] })),
+    ];
+    for (const languageRules of refusedRules) {
+      const read = parseStudioConfig({ ...base, languageRules })!;
+      expect(read.languageRules, JSON.stringify(languageRules).slice(0, 80)).toBeUndefined();
+      expect(languagesFor(read, "video", { format: "vertical" })).toHaveLength(72);
+    }
   });
 
   it("changes the options of the kinds it names and leaves the others as built in", () => {
@@ -197,6 +282,8 @@ describe("reading the Studio config", () => {
     const read = await readStudioConfig(fetchHttp, url);
     expect(read.outcome).toBe("config");
     expect(read.outcome === "config" && read.config).toEqual(BUILT_IN_STUDIO_CONFIG);
+    expect(BUILT_IN_STUDIO_CONFIG.languages).toHaveLength(80);
+    expect(BUILT_IN_STUDIO_CONFIG.languageRules).toHaveLength(1);
     expect(read.outcome === "config" && read.data).toEqual(builtIn);
 
     // The website answers an address it has no file for with its own page.

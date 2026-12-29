@@ -4,6 +4,7 @@
 
 import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 
+import { currentAccount } from "./accounts";
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
 import { LinkedNotes } from "./linkedNotes";
@@ -24,25 +25,27 @@ import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
 import { offAfterChoice, sameIds, sourceSelection } from "./sourceSelection";
-import type { StudioConfig } from "./studioConfig";
+import type { StudioConfig, StudioKind, StudioLanguage } from "./studioConfig";
 import { afterStudioConfigRead, isStudioConfigDue, readStudioConfig, savedStudioConfig, studioConfigUrl } from "./studioConfigLoader";
-import { requestOptions, studioKindsFrom, type StudioKindInfo } from "./studioKinds";
+import { languagesFor, matchLanguage, requestOptions, studioKindsFrom, type StudioKindInfo } from "./studioKinds";
 import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
 import { ChatView, type RefreshScope } from "./ui/chatView";
-import { confirm } from "./ui/confirmModal";
+import { confirm, showMessage } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
 import { pickSources } from "./ui/sourceSelectModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
 import { pickVaultFile } from "./ui/fileSuggest";
 import { chooseFolder } from "./ui/folderModal";
 import { chooseNotebookSave } from "./ui/notebookSaveModal";
-import { NEW_NOTEBOOK, pickAccount, pickMindMap, pickNotebook } from "./ui/pickers";
+import { accountLabel, NEW_NOTEBOOK, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
 import { promptText } from "./ui/textPrompt";
 
 const ACCOUNTS_CACHE_MS = 60_000;
 const SOURCES_CACHE_MS = 120_000;
+/** An account's list of notebooks is read at most this often: opening the selector again shows what was read. */
+const NOTEBOOKS_CACHE_MS = 5 * 60_000;
 const SUMMARY_NOTICE_MS = 10_000;
 /** Where saves start when no note is open and no folder is remembered; it is made when first used. */
 const DEFAULT_FOLDER = "Gemini Notebook";
@@ -114,6 +117,8 @@ export default class ExtendLMPlugin extends Plugin {
   private readingStudioConfig = false;
   private accountsCache: { at: number; accounts: Account[] } | null = null;
   private sourcesCache: { notebookId: string; at: number; sources: NotebookSource[] } | null = null;
+  /** Account number → its notebooks as last read. */
+  private notebooksCache = new Map<string, { at: number; notebooks: Notebook[] }>();
 
   override async onload(): Promise<void> {
     setLocale(getLanguage());
@@ -228,6 +233,7 @@ export default class ExtendLMPlugin extends Plugin {
   private showSignedOut(): void {
     this.accountsCache = null;
     this.sourcesCache = null;
+    this.notebooksCache.clear();
     this.status = { connection: "signed_out", activity: null };
     this.refreshViews();
   }
@@ -330,7 +336,10 @@ export default class ExtendLMPlugin extends Plugin {
     if (!notebook) return false;
     try {
       const account = (await this.accounts(true)).find((candidate) => candidate.authUserId === notebook.authUserId);
-      return account ? !(await this.api.notebooks(account)).some((candidate) => candidate.id === notebook.id) : false;
+      if (!account) return false;
+      const notebooks = await this.api.notebooks(account);
+      this.notebooksCache.set(account.authUserId, { at: Date.now(), notebooks });
+      return !notebooks.some((candidate) => candidate.id === notebook.id);
     } catch {
       return false;
     }
@@ -364,32 +373,76 @@ export default class ExtendLMPlugin extends Plugin {
     return tCount("settings_connection_ok", accounts.length);
   }
 
-  /** The Google account to work in: the only one, or the one the user picks. */
+  /** The Google accounts signed in in the connected browser, for the sidebar's selector. */
+  async googleAccounts(fresh = false): Promise<Account[]> {
+    // Asked for by the reload button: the lists of notebooks are read anew as well.
+    if (fresh) this.notebooksCache.clear();
+    return this.withAccess(() => this.accounts(fresh));
+  }
+
+  /** The account in use among these: the one chosen in the sidebar, or what stands in for it. */
+  accountIn(accounts: readonly Account[]): Account | undefined {
+    return currentAccount(accounts, this.settings.accountId, this.settings.notebook?.authUserId);
+  }
+
+  /**
+   * Switches the sidebar to another Google account. The notebook that was in use stays with its account, and
+   * the other account comes back with the notebook it had; without one, the sidebar asks to select a notebook.
+   */
+  async useAccount(account: Pick<Account, "authUserId" | "email">): Promise<void> {
+    const notebook = this.settings.notebook;
+    if (this.settings.accountId === account.authUserId && (notebook === undefined || notebook.authUserId === account.authUserId)) return;
+    if (notebook) this.settings.lastNotebooks[notebook.authUserId] = notebook;
+    this.settings.accountId = account.authUserId;
+    this.settings.notebook = Object.hasOwn(this.settings.lastNotebooks, account.authUserId) ? this.settings.lastNotebooks[account.authUserId] : undefined;
+    this.sourcesCache = null;
+    await this.saveSettings();
+    this.refreshViews();
+    new Notice(t("account_chosen", { account: accountLabel(account) }));
+  }
+
+  /** The Google account to work in: the one chosen at the top of the sidebar. Nothing is asked. */
   private async chooseAccount(): Promise<Account | null> {
-    const accounts = await this.withAccess(() => this.accounts(true));
+    const accounts = await this.withAccess(() => this.accounts());
     if (accounts.length === 0) throw new McpError("tool", "extension_disconnected", { code: "extension_disconnected" });
-    return accounts.length === 1 ? accounts[0] : pickAccount(this.app, accounts);
+    return this.accountIn(accounts) ?? null;
   }
 
   /** Asks for a name and makes the notebook; null when the user gave none. */
   private async createNotebook(account: Account): Promise<Notebook | null> {
-    const title = await promptText(this.app, { title: t("new_notebook_title"), placeholder: t("new_notebook_placeholder"), confirmLabel: t("new_notebook_create") });
-    if (!title) return null;
-    const creating = new Notice(t("new_notebook_creating"), 0);
-    try {
-      return await this.withAccess(() => this.api.createNotebook(account, title));
-    } finally {
-      creating.hide();
-    }
+    const made: { notebook: Notebook | null } = { notebook: null };
+    // The dialog stays open with a spinner while Gemini Notebook makes the notebook, and says so when it fails.
+    const title = await promptText(this.app, {
+      title: t("new_notebook_title"),
+      placeholder: t("new_notebook_placeholder"),
+      confirmLabel: t("new_notebook_create"),
+      busyLabel: t("new_notebook_creating"),
+      work: async (name) => {
+        const created = await this.withAccess(() => this.api.createNotebook(account, name));
+        // It is in the selector's list at once, without reading the list again.
+        this.notebooksCache.get(account.authUserId)?.notebooks.unshift(created);
+        made.notebook = created;
+      },
+    });
+    return title ? made.notebook : null;
   }
 
-  private async useNotebook(chosen: Notebook, account: Account): Promise<SavedNotebook> {
+  /** Switches to a notebook that was just made and says so in a dialog. */
+  private async useCreated(created: Notebook, account: Pick<Account, "authUserId">): Promise<SavedNotebook> {
+    const notebook = await this.useNotebook(created, account, true);
+    await showMessage(this.app, { title: t("new_notebook_created_title"), text: t("new_notebook_created", { notebook: notebookLabel(notebook, t("notebook_untitled")) }) });
+    return notebook;
+  }
+
+  private async useNotebook(chosen: Notebook, account: Pick<Account, "authUserId">, quiet = false): Promise<SavedNotebook> {
     const notebook: SavedNotebook = { id: chosen.id, title: chosen.title, emoji: chosen.emoji, authUserId: account.authUserId };
     this.settings.notebook = notebook;
+    this.settings.accountId = account.authUserId;
+    this.settings.lastNotebooks[account.authUserId] = notebook;
     this.sourcesCache = null;
     await this.saveSettings();
     this.refreshViews();
-    new Notice(t("notebook_chosen", { notebook: notebookLabel(notebook, t("notebook_untitled")) }));
+    if (!quiet) new Notice(t("notebook_chosen", { notebook: notebookLabel(notebook, t("notebook_untitled")) }));
     return notebook;
   }
 
@@ -398,23 +451,67 @@ export default class ExtendLMPlugin extends Plugin {
     const account = await this.chooseAccount();
     if (!account) return null;
     const created = await this.createNotebook(account);
-    return created ? this.useNotebook(created, account) : null;
+    return created ? this.useCreated(created, account) : null;
   }
 
-  /** Lets the user pick the Google account (when there are several) and a notebook, or make a new one. */
-  async chooseNotebook(): Promise<SavedNotebook | null> {
+  /**
+   * The notebooks of the account in use. The list is read at most every five minutes, so opening the selector
+   * again costs no request; the reload button next to the account reads it anew.
+   */
+  private async listedNotebooks(): Promise<{ authUserId: string; notebooks: Notebook[] } | null> {
+    const fresh = (authUserId: string | undefined): { authUserId: string; notebooks: Notebook[] } | null => {
+      // The number is a string and "0" is a valid one.
+      const cached = authUserId === undefined ? undefined : this.notebooksCache.get(authUserId);
+      return authUserId !== undefined && cached && Date.now() - cached.at < NOTEBOOKS_CACHE_MS ? { authUserId, notebooks: cached.notebooks } : null;
+    };
+    const known = fresh(this.settings.accountId ?? this.settings.notebook?.authUserId);
+    if (known) return known;
     const account = await this.chooseAccount();
     if (!account) return null;
+    const read = fresh(account.authUserId);
+    if (read) return read;
     const loading = new Notice(t("pick_notebook_loading"), 0);
-    let notebooks;
     try {
-      notebooks = await this.withAccess(() => this.api.notebooks(account));
+      const notebooks = await this.withAccess(() => this.api.notebooks(account));
+      this.notebooksCache.set(account.authUserId, { at: Date.now(), notebooks });
+      return { authUserId: account.authUserId, notebooks };
     } finally {
       loading.hide();
     }
-    let chosen = await pickNotebook(this.app, notebooks);
-    if (chosen === NEW_NOTEBOOK) chosen = await this.createNotebook(account);
-    return chosen ? this.useNotebook(chosen, account) : null;
+  }
+
+  /**
+   * Reads the notebooks of the account in use again, whatever the age of the list: the button next to the
+   * notebook selector. A notebook in use that was renamed in the browser gets its new name.
+   */
+  async reloadNotebooks(): Promise<void> {
+    const account = await this.chooseAccount();
+    if (!account) return;
+    this.notebooksCache.delete(account.authUserId);
+    const listed = await this.listedNotebooks();
+    if (!listed) return;
+    const current = this.settings.notebook;
+    const found = current && current.authUserId === listed.authUserId ? listed.notebooks.find((notebook) => notebook.id === current.id) : undefined;
+    if (current && found && (found.title !== current.title || found.emoji !== current.emoji)) {
+      const renamed: SavedNotebook = { ...current, title: found.title, emoji: found.emoji };
+      this.settings.notebook = renamed;
+      this.settings.lastNotebooks[renamed.authUserId] = renamed;
+      await this.saveSettings();
+      this.refreshViews();
+    }
+    new Notice(tCount("notebooks_reloaded", listed.notebooks.length));
+  }
+
+  /** Lets the user pick a notebook of the account in use, or make a new one. */
+  async chooseNotebook(): Promise<SavedNotebook | null> {
+    const listed = await this.listedNotebooks();
+    if (!listed) return null;
+    const chosen = await pickNotebook(this.app, listed.notebooks);
+    if (!chosen) return null;
+    if (chosen !== NEW_NOTEBOOK) return this.useNotebook(chosen, listed);
+    const account = await this.chooseAccount();
+    const created = account ? await this.createNotebook(account) : null;
+    return created && account ? this.useCreated(created, account) : null;
   }
 
   private async currentNotebook(): Promise<SavedNotebook> {
@@ -844,13 +941,19 @@ export default class ExtendLMPlugin extends Plugin {
   // Studio
 
   /** The language Studio items are made in: the setting, or Obsidian's own language. */
-  outputLanguage(): string {
-    const chosen = this.settings.outputLanguage.trim();
-    return LANGUAGE_CODE.test(chosen) ? chosen : getLanguage();
+  /** The languages Gemini Notebook offers for Studio items; with a kind and its choices, the ones that kind takes. */
+  studioLanguages(kind?: StudioKind, chosen?: Readonly<Record<string, string>>): StudioLanguage[] {
+    return languagesFor(this.remoteStudio, kind, chosen);
   }
 
-  isLanguageCode(code: string): boolean {
-    return LANGUAGE_CODE.test(code);
+  /**
+   * The language the Generate dialog starts at: the one that was used last, or else Obsidian's language, as
+   * Gemini Notebook's list writes it ("zh" is "zh-CN" there). A language the list lacks is sent as it is.
+   */
+  outputLanguage(): string {
+    const chosen = this.settings.outputLanguage.trim();
+    const code = LANGUAGE_CODE.test(chosen) ? chosen : getLanguage();
+    return matchLanguage(this.studioLanguages(), code) ?? code;
   }
 
   /** Where Studio files go unless told otherwise: the setting, or the folder of the open note. */
@@ -1209,6 +1312,11 @@ export default class ExtendLMPlugin extends Plugin {
       const id = await this.api.generate(target, { tool: choice.info.tool, sourceIds, language: choice.language, prompt: choice.prompt, options: requestOptions(choice.info, choice.options, choice.language) });
       await this.tracker.track(target, id, choice.info.kind, title, choice.folder);
     });
+    // The next dialog starts at the language this item is made in.
+    if (this.settings.outputLanguage !== choice.language) {
+      this.settings.outputLanguage = choice.language;
+      await this.saveSettings();
+    }
     new Notice(t("studio_started", { title, folder: choice.folder || t("studio_vault_root") }), SUMMARY_NOTICE_MS);
     this.refreshViews("studio");
   }

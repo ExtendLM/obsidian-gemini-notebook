@@ -41,8 +41,15 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   100,000 characters; send longer ones as sources.
 - **Import and sync linked notes.** On the Sources tab, use the download icon to select notebook notes and
   save them as Markdown. Use the two arrows to review changes in either direction. [How sync works](#syncing-notes).
-- **Choose or create a notebook.** The box at the top of the sidebar shows the notebook in use: select it to pick
-  the Google account (when you have several) and another notebook, or make a new one with the **+** next to it.
+- **Choose the Google account.** The list at the top right of the sidebar shows the Google account in use.
+  Switching it switches the sidebar: each account comes back with the notebook it had. The arrows next to the
+  list read the accounts and their notebooks from your browser again, after you signed an account in or out
+  there or made a notebook in the browser.
+- **Choose or create a notebook.** The box under it shows the notebook in use: select it to pick another notebook
+  of that account, or make a new one with the **+** next to it. The list of notebooks is read at most every
+  five minutes; the arrows next to the box read it now, for a notebook you made or renamed in the browser. A
+  notebook you select shows its latest conversation from Gemini Notebook right away. Making a notebook keeps
+  its dialog open, with a spinner, until Gemini Notebook has made it, and then tells you so.
 - **See and switch sources.** The Sources tab lists what is in the notebook. Each row has three icons: the eye
   shows the text Gemini Notebook holds for it, the disk saves that text into the vault as a note (it asks for
   the folder, with **Remember this folder**), and the arrow downloads it as a Markdown file to your computer.
@@ -51,17 +58,18 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   out of your questions and of the Studio items you generate. The **Sources** link above the question field,
   in the Studio tab and in the Generate dialog opens the same choice as a dialog, and says how many are in use.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
-  note or copy it.
-  - Click a linked citation number or its file name to open the original vault file. For Markdown, the plugin
-    looks for the quoted passage. Inserting an answer includes Obsidian links for matching citations. Older
-    chat entries saved without source IDs and sources with no vault file still show plain references.
+  note or copy it. Gemini Notebook answers in the language of your question.
+  - Click a citation number or its name to see the text the answer cites. Only that text is shown: no note or
+    file is opened, and for a source that came from this vault the dialog says where it is. Inserting an
+    answer includes Obsidian links for matching citations.
   - Optionally include the note you have open, and add other vault files with **@ File** or by typing `@`: they
     are added to the notebook before the question is asked. The same confirmation applies to replacements.
     Canceling keeps your question in the input box. Including the open note is off by default.
   - The chat stays in the sidebar after a restart (you can turn this off).
-  - **Restore chat from Gemini Notebook** (the clock icon on the Chat tab) loads the conversation you last had
-    in Gemini Notebook itself, with its citations. Your next question continues that conversation. If the
-    sidebar already shows a chat, the plugin asks before replacing it.
+  - Selecting a notebook loads the conversation you last had in Gemini Notebook itself, with its citations,
+    and your next question continues it. **Restore chat from Gemini Notebook** (the clock icon on the Chat
+    tab) does the same later on, for what you asked in the browser since; it asks before replacing a chat
+    the sidebar already shows.
   - **Save chat as a note** (the stacked disks icon) writes the whole conversation into a new note: every question as a
     callout, its answer under it, and the sources with links to your vault files where it knows them. Every
     answer also has **Save as note**, for just that question and answer. Saving asks for the folder, starting
@@ -163,7 +171,7 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 | Save notebook to vault | Writes the notebook's sources, notes, Studio items and last chat as a folder of notes. |
 | Send selection to notebook as a source | Sends the selected text as its own source. |
 | Send selection to notebook as a note | Sends the selected text as its own note. |
-| Choose notebook | Picks the Google account (when you have several) and the notebook, or makes a new one. |
+| Choose notebook | Picks a notebook of the Google account in use, or makes a new one. |
 | Generate a Studio item | Opens the dialog for making an audio overview, a report, a mind map and so on. |
 | Check Studio items that are being made | Looks now whether items you started are ready, and saves them. |
 | Check connection | Tells you whether the extension in your browser is reachable. |
@@ -183,9 +191,10 @@ Files and folders in the file explorer, and selected text in the editor, have th
   conversation you restore from Gemini Notebook, and a notebook's sources, notes and chat when you save the
   whole notebook.
 - **When.** Your notes, files and questions are sent only when you use a command, a menu action or the sidebar.
-  In the background the plugin asks the server two things, without sending any content: whether the extension
-  is connected (once a minute while the sidebar is open), and whether Studio items you started are ready (every
-  30 seconds while one is being made).
+  Selecting a notebook reads its latest conversation. In the background the plugin asks the server three things,
+  without sending any content: which Google accounts your browser has (when the sidebar opens), whether the
+  extension is connected (once a minute while the sidebar is open), and whether Studio items you started are
+  ready (every 30 seconds while one is being made).
 - **Studio options.** Gemini Notebook changes what its Studio dialogs offer from time to time. So that the
   Generate dialog can follow without a plugin update, the plugin reads the list of options from
   `https://extendlm.com/ext/obsidian-studio.json` when Obsidian starts, twice a day at most. Nothing is sent

@@ -8,14 +8,18 @@ import { CHAT_VIEW_TYPE } from "../config";
 import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
-import { sameChat, toSavedTurn } from "../chatTurns";
+import { uniqueAccounts } from "../accounts";
+import { sameChat, shortQuote, toSavedTurn } from "../chatTurns";
+import type { Account } from "../mcp/api";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
 import { notebookLabel, type SavedTurn } from "../settings";
 import { citationId, linkedPath } from "../sync";
-import { linkCitationMarkers, openCitation } from "./citations";
+import { CitationModal } from "./citationModal";
+import { linkCitationMarkers, type CitationLink } from "./citations";
 import { confirm } from "./confirmModal";
 import { pickVaultFile } from "./fileSuggest";
+import { accountLabel } from "./pickers";
 import { renderSourcesLink } from "./sourcesLink";
 import { SourcesPanel } from "./sourcesPanel";
 import { renderStatus } from "./statusPanel";
@@ -49,6 +53,10 @@ export class ChatView extends ItemView {
   /** A conversation is being loaded from Gemini Notebook. */
   private loadingChat = false;
   private shownNotebookId: string | undefined;
+  /** The sidebar was drawn once: from then on a new notebook id means the user selected one. */
+  private drawn = false;
+  /** A notebook whose conversation is to be loaded once the loading in progress ends. */
+  private chatLoadWanted: string | undefined;
   /** Files picked with @, sent along with every question until removed. */
   private contextFiles: TFile[] = [];
 
@@ -67,6 +75,11 @@ export class ChatView extends ItemView {
   private chatPaneEl: HTMLElement | null = null;
   private feedEl: HTMLElement | null = null;
   private chipsEl: HTMLElement | null = null;
+  private accountEl: HTMLElement | null = null;
+  /** The browser's Google accounts; null until they were read. */
+  private accounts: Account[] | null = null;
+  private loadingAccounts = false;
+  private accountsShown = "";
   private inputEl: HTMLTextAreaElement | null = null;
   private askButton: HTMLButtonElement | null = null;
 
@@ -94,6 +107,14 @@ export class ChatView extends ItemView {
     root.empty();
     root.addClass("extendlm-chat");
 
+    // The Google account in use, at the top right: every action below works in it. The button reads the
+    // browser's accounts again, for one that was signed in or out since.
+    const accountRow = root.createDiv({ cls: "extendlm-account-row" });
+    this.accountEl = accountRow.createSpan({ cls: "extendlm-account" });
+    const reloadAccounts = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("account_refresh") } });
+    setIcon(reloadAccounts, "refresh-cw");
+    this.registerDomEvent(reloadAccounts, "click", () => void this.loadAccounts(true));
+
     const header = root.createDiv({ cls: "extendlm-chat-header" });
     // The notebook in use reads as a selector; the "+" next to it makes a new notebook.
     this.notebookButton = header.createEl("button", { cls: "extendlm-notebook-button", attr: { "aria-label": t("command_choose_notebook") } });
@@ -101,6 +122,17 @@ export class ChatView extends ItemView {
     this.notebookLabelEl = this.notebookButton.createSpan({ cls: "extendlm-notebook-label" });
     setIcon(this.notebookButton.createSpan({ cls: "extendlm-notebook-chevron" }), "chevrons-up-down");
     this.registerDomEvent(this.notebookButton, "click", () => void this.plugin.chooseNotebook().catch((error: unknown) => this.plugin.report(error)));
+    // The list behind the selector is read at most every five minutes; this reads it now.
+    const reloadNotebooks = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("notebooks_refresh") } });
+    setIcon(reloadNotebooks, "refresh-cw");
+    this.registerDomEvent(reloadNotebooks, "click", () => {
+      if (reloadNotebooks.disabled) return;
+      reloadNotebooks.disabled = true;
+      void this.plugin
+        .reloadNotebooks()
+        .catch((error: unknown) => this.plugin.report(error))
+        .finally(() => (reloadNotebooks.disabled = false));
+    });
     const newNotebook = header.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("pick_notebook_new") } });
     setIcon(newNotebook, "plus");
     this.registerDomEvent(newNotebook, "click", () => void this.plugin.newNotebook().catch((error: unknown) => this.plugin.report(error)));
@@ -165,7 +197,11 @@ export class ChatView extends ItemView {
     const notebook = signedIn ? this.plugin.settings.notebook : undefined;
     if (notebook?.id !== this.shownNotebookId) {
       this.shownNotebookId = notebook?.id;
+      // What the sidebar kept for the notebook is there at once.
       this.restoreChat();
+      // A notebook that was just selected then shows its latest conversation from Gemini Notebook, without a
+      // click. Not when the sidebar opens on the notebook it already had: nothing was selected then.
+      if (notebook && this.drawn) void this.restoreFromNotebook(true);
     }
     this.notebookLabelEl?.setText(notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("chat_choose_notebook"));
     // Without a notebook the button already says "Choose notebook".
@@ -182,6 +218,52 @@ export class ChatView extends ItemView {
     this.showTab();
     this.renderChips();
     this.renderControls();
+    // The accounts are read once the user is signed in, and forgotten when they sign out.
+    if (!signedIn) this.accounts = null;
+    else if (this.accounts === null) void this.loadAccounts(false);
+    this.renderAccounts();
+    this.drawn = true;
+  }
+
+  // The account
+
+  /** Reads the browser's Google accounts; a failure is shown only when the user asked for the reading. */
+  private async loadAccounts(asked: boolean): Promise<void> {
+    if (this.loadingAccounts || !this.plugin.session.isSignedIn()) return;
+    this.loadingAccounts = true;
+    try {
+      this.accounts = uniqueAccounts(await this.plugin.googleAccounts(asked));
+    } catch (error) {
+      if (asked) this.plugin.report(error);
+    } finally {
+      this.loadingAccounts = false;
+      this.renderAccounts();
+    }
+  }
+
+  /** The list of accounts with the one in use selected. Drawn again only when either changed. */
+  private renderAccounts(): void {
+    const el = this.accountEl;
+    if (!el) return;
+    const accounts = this.accounts;
+    const current = accounts ? this.plugin.accountIn(accounts) : undefined;
+    const shown = accounts === null ? "unread" : (current?.authUserId ?? "none") + "|" + accounts.map((account) => account.authUserId + ":" + (account.email ?? "")).join(",");
+    if (shown === this.accountsShown) return;
+    this.accountsShown = shown;
+    el.empty();
+    if (accounts === null) return;
+    if (accounts.length === 0) {
+      el.createSpan({ cls: "extendlm-muted", text: t("account_none") });
+      return;
+    }
+    const select = el.createEl("select", { cls: "dropdown", attr: { "aria-label": t("account_label") } });
+    for (const account of accounts) select.createEl("option", { value: account.authUserId, text: accountLabel(account) });
+    // The number is a string and "0" is a valid one.
+    if (current !== undefined) select.value = current.authUserId;
+    this.registerDomEvent(select, "change", () => {
+      const chosen = accounts.find((account) => account.authUserId === select.value);
+      if (chosen) void this.plugin.useAccount(chosen).catch((error: unknown) => this.plugin.report(error));
+    });
   }
 
   // The tabs
@@ -271,36 +353,54 @@ export class ChatView extends ItemView {
 
   /**
    * Loads the notebook's latest conversation from Gemini Notebook, the one the browser shows. The next
-   * question continues it. What the sidebar shows is replaced, so that is asked first.
+   * question continues it. What the sidebar shows is replaced, so the button asks first. "automatic" is the
+   * loading that follows the selection of a notebook: it asks nothing, says nothing when there is nothing
+   * to load, and leaves the sidebar alone when a question was asked in the meantime.
    */
-  async restoreFromNotebook(): Promise<void> {
-    if (this.abort || this.loadingChat) return;
+  async restoreFromNotebook(automatic = false): Promise<void> {
+    if (this.abort) return;
+    if (this.loadingChat) {
+      // Another notebook was selected while one is still being read: it gets its turn when that ends.
+      if (automatic) this.chatLoadWanted = this.shownNotebookId;
+      return;
+    }
     this.loadingChat = true;
+    this.chatLoadWanted = undefined;
+    this.renderChatLoading();
     this.plugin.setActivity(t("chat_restore_loading"));
+    const turnsAtStart = this.turnCount;
     try {
       const loaded = await this.plugin.notebookChat();
       // The notebook was switched while the conversation was read.
       if (loaded.notebookId !== this.shownNotebookId) return;
       if (loaded.turns.length === 0) {
-        new Notice(t("chat_restore_none"));
+        if (!automatic) new Notice(t("chat_restore_none"));
         return;
       }
       const shown = { conversationId: this.conversation?.notebookId === loaded.notebookId ? this.conversation.id : undefined, turns: this.turns };
       if (sameChat(shown, loaded)) {
-        new Notice(t("chat_restore_same"));
+        if (!automatic) new Notice(t("chat_restore_same"));
         return;
       }
-      if (this.turns.length > 0 && !(await confirm(this.app, { title: t("chat_restore_title"), text: t("chat_restore_text"), confirmLabel: t("chat_restore_button") }))) return;
+      if (automatic) {
+        if (this.turnCount !== turnsAtStart) return;
+      } else if (this.turns.length > 0 && !(await confirm(this.app, { title: t("chat_restore_title"), text: t("chat_restore_text"), confirmLabel: t("chat_restore_button") }))) return;
       if (this.abort || loaded.notebookId !== this.shownNotebookId) return;
       this.showTurns(loaded.notebookId, loaded.conversationId, loaded.turns);
       await this.plugin.replaceChat(loaded.notebookId, loaded.conversationId, loaded.turns);
+      if (automatic) return;
       this.selectTab("chat");
       new Notice(tCount("chat_restored", loaded.turns.length));
     } catch (error) {
-      this.plugin.report(error);
+      // The automatic loading is a convenience: a failure there is not put in front of the user.
+      if (!automatic) this.plugin.report(error);
     } finally {
       this.loadingChat = false;
       this.plugin.setActivity(null);
+      this.renderChatLoading();
+      const wanted = this.chatLoadWanted;
+      this.chatLoadWanted = undefined;
+      if (wanted !== undefined && wanted === this.shownNotebookId) void this.restoreFromNotebook(true);
     }
   }
 
@@ -365,9 +465,37 @@ export class ChatView extends ItemView {
       select.addEventListener("click", () => void this.plugin.chooseNotebook().catch((error: unknown) => this.plugin.report(error)));
       return;
     }
+    if (this.loadingChat) {
+      this.chatLoadingRow(empty);
+      return;
+    }
     setIcon(empty.createDiv({ cls: "extendlm-empty-icon" }), "message-circle");
     empty.createDiv({ cls: "extendlm-empty-title", text: t("chat_empty_title") });
     empty.createDiv({ cls: "extendlm-muted", text: t("chat_empty") });
+  }
+
+  private chatLoadingRow(container: HTMLElement): HTMLElement {
+    const row = container.createDiv({ cls: "extendlm-thinking extendlm-chat-loading" });
+    row.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+    row.createSpan({ cls: "extendlm-muted", text: t("chat_restore_loading") });
+    return row;
+  }
+
+  /**
+   * The spinner of a conversation that is being loaded from Gemini Notebook: in place of the empty chat, or
+   * under the turns the sidebar already shows. Called when the loading starts and when it ends.
+   */
+  private renderChatLoading(): void {
+    const feed = this.feedEl;
+    if (!feed) return;
+    for (const row of Array.from(feed.querySelectorAll(":scope > .extendlm-chat-loading"))) row.remove();
+    if (this.turnCount === 0) {
+      this.renderEmpty();
+      return;
+    }
+    if (!this.loadingChat) return;
+    this.chatLoadingRow(feed);
+    feed.scrollTop = feed.scrollHeight;
   }
 
   private addTurn(question: string): Turn {
@@ -392,6 +520,9 @@ export class ChatView extends ItemView {
     const answer = body.createDiv({ cls: "extendlm-answer-text markdown-rendered" });
     await MarkdownRenderer.render(this.app, turn.answer, answer, "", this);
     const refs = new Map<number, { files: TFile[]; quote: string }>();
+    // A click on a citation shows the text it stands for, and where its source is in this vault when it came
+    // from it. Only that: the source is not read, and no note or file is opened.
+    const links = new Map<number, CitationLink>();
     if (turn.citations.length > 0) {
       const details = body.createEl("details", { cls: "extendlm-citations" });
       details.createEl("summary", { text: tCount("chat_sources", turn.citations.length) });
@@ -405,17 +536,21 @@ export class ChatView extends ItemView {
           const file = path && this.app.vault.getFileByPath(path);
           if (file) files.add(file);
         }
-        if (files.size) {
-          refs.set(citation.number, { files: [...files], quote: citation.quote });
+        const inVault = [...files][0];
+        // The source as it is called here: the vault file's name when it came from this vault.
+        const title = inVault?.basename || citation.title || t("notebook_untitled");
+        if (inVault) refs.set(citation.number, { files: [...files], quote: citation.quote });
+        if (citation.quote.trim() || inVault) {
+          const show = (): void => new CitationModal(this.app, { title: citation.title || title, text: citation.quote, vaultPath: inVault?.path }).open();
+          links.set(citation.number, { label: inVault?.path ?? title, open: show });
           row.createEl("strong", { text: "[" + citation.number + "] " });
-          for (const file of files) {
-            const link = row.createEl("button", { cls: "extendlm-cite-link", text: file.basename, attr: { "aria-label": file.path } });
-            link.addEventListener("click", () => void openCitation(this.app, file, citation.quote).catch((error: unknown) => this.plugin.report(error)));
-          }
-        } else row.createEl("strong", { text: "[" + citation.number + "] " + citation.title });
-        if (citation.quote) row.createSpan({ text: " " + citation.quote });
+          const link = row.createEl("button", { cls: "extendlm-cite-link", text: title, attr: { "aria-label": t("source_cited_show") } });
+          link.addEventListener("click", show);
+        } else row.createEl("strong", { text: "[" + citation.number + "] " + title });
+        // The list has the beginning of the cited text; a click shows all of it.
+        if (citation.quote) row.createSpan({ text: " " + shortQuote(citation.quote.replace(/\s+/g, " ").trim()) });
       }
-      linkCitationMarkers(answer, refs, (file, quote) => void openCitation(this.app, file, quote).catch((error: unknown) => this.plugin.report(error)));
+      linkCitationMarkers(answer, links);
     }
     const lines = [...new Map(turn.citations.filter((citation) => citation.title).map((citation) => [citation.number, "[" + citation.number + "] " + citation.title])).values()];
     const full = lines.length ? turn.answer + "\n\n" + lines.join("\n") : turn.answer;

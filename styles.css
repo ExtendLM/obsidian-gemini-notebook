@@ -147,6 +147,7 @@
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
+.extendlm-chat.is-signed-out .extendlm-account-row,
 .extendlm-chat.is-signed-out .extendlm-chat-header,
 .extendlm-chat.is-signed-out .extendlm-pane,
 .extendlm-tabs.is-hidden,
@@ -711,4 +712,68 @@ button.extendlm-sources-link:hover {
 
 .extendlm-source-select .extendlm-import-row .extendlm-source-title {
   white-space: normal;
+}
+
+/* The Google account in use, at the top right above the notebook: a list and a button that reads the accounts again. */
+.extendlm-account-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--size-2-2);
+  min-height: var(--input-height);
+}
+
+.extendlm-account {
+  display: inline-flex;
+  min-width: 0;
+  font-size: var(--font-ui-smaller);
+}
+
+.extendlm-account select {
+  height: auto;
+  max-width: 100%;
+  padding-block: var(--size-2-1);
+  font-size: var(--font-ui-smaller);
+}
+
+/* A conversation that is being loaded from Gemini Notebook: a spinner and a line, in the middle. */
+.extendlm-chat-loading {
+  justify-content: center;
+  padding: var(--size-4-2);
+}
+
+/* The button that reads the notebooks again waits while it reads. */
+.extendlm-chat-header .clickable-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* What a one-line dialog is doing, or why it could not: under its field. */
+.extendlm-prompt-status {
+  margin-bottom: var(--size-4-2);
+}
+
+.extendlm-prompt-status.is-hidden {
+  display: none;
+}
+
+/* What an answer cited: the text, and where its source is in the vault. */
+.extendlm-citation-modal {
+  width: min(44em, 92vw);
+}
+
+.extendlm-cited-quote {
+  margin: var(--size-4-1) 0 var(--size-4-2);
+  padding-inline-start: var(--size-4-3);
+  border-inline-start: 2px solid var(--interactive-accent);
+  max-height: 60vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.extendlm-cited-vault {
+  overflow-wrap: anywhere;
+  user-select: text;
 }

@@ -24,9 +24,9 @@ them when the website project is next to this one, and checks that every kind in
 
 ## What it can and cannot change
 
-It can change, per kind, **which options the dialog shows, their values, their order, their defaults and when
-they apply**. It cannot add a kind of Studio item, name the tool that is called, or change how an item is saved:
-those are in `src/studioKinds.ts` and `STUDIO_SAVE_FORMATS`.
+It can change, per kind, **which options the dialog shows, their values, their order, their defaults and when they
+apply**, and **the list of languages** an item can be made in. It cannot add a kind of Studio item, name the tool
+that is called, or change how an item is saved: those are in `src/studioKinds.ts` and `STUDIO_SAVE_FORMATS`.
 
 An option's `key` and its values are sent as they are to the ExtendLM MCP tool of that kind
 (`generate_audio_overview`, `generate_video_overview`, …). So only options and values that tool accepts
@@ -79,6 +79,35 @@ What is sent: a `choice` always (when `sentWhen` holds). A `toggle` and a `sever
 their default**, and a `text` only when filled in, so that an older ExtendLM extension, which may not know a newer
 option, still accepts a request that leaves it alone. A `text` that is shown must be filled in.
 
+## Languages
+
+The language of an item is chosen from a list in the dialog. The list is Gemini Notebook's own, in its order and
+with its names:
+
+```json
+"languages": [
+  { "code": "af", "name": "Afrikaans" },
+  { "code": "en", "name": "English" },
+  { "code": "pt-BR", "name": "português (Brasil)" }
+],
+"languageRules": [
+  { "kind": "video", "when": { "format": ["vertical"] },
+    "remove": ["ceb", "ht", "th"],
+    "add": [{ "code": "en-GB", "name": "English (United Kingdom)" }] }
+]
+```
+
+- `languages`: the list, in the order it is shown. `code` is what the tool gets as `language`; `name` is shown as
+  it is (at most 60 characters). Left out, or not well formed: the built-in list.
+- `languageRules`: what a kind changes in that list while its choices are as `when` says (same form as
+  `sentWhen`; without `when`: always). `remove` takes languages away, `add` appends languages of its own. The
+  built-in rule is the Short video, which lacks some languages and has three English variants. Left out: the
+  built-in rules. `[]`: no rules.
+- The dialog starts at the language that was used last, or at Obsidian's language. A code Gemini Notebook writes
+  another way is matched (`zh` is `zh-CN`, `pt` is `pt-PT`, `no` is `nb`, `en-GB` is `en`). When a kind does not
+  take the chosen language, the dialog goes back to the usual one, and failing that to English.
+- An option's `valueWhen` can name `"language"` with codes from this list ("Long" audio is for `en`).
+
 ## Texts
 
 The row's name is the text `studio_option_<key>` (or `label`), a value's name is `studio_value_<value>`, both
@@ -99,11 +128,14 @@ built-in options **for that kind**; the other kinds are still taken.
 - Names that are not lower case identifiers of at most 80 characters; values with spaces or other characters.
 - The same key or value twice; more than 16 options or 60 values; a condition that names an option the kind
   does not have; `defaults` or `valueWhen` that name a value the option does not have.
+- A language whose code is not a language code, whose name is empty, longer than 60 characters or the second
+  for its code; more than 300 languages or 20 rules; a rule for a kind the plugin does not have.
 - A file over 200,000 characters.
 
 ## Changing an option: checklist
 
-1. Edit `src/studio.json` and the website's `public/ext/obsidian-studio.json` so that they are identical.
+1. Edit `src/studio.json` and the website's `public/ext/obsidian-studio.json` so that they are identical. A
+   language Gemini Notebook added or dropped goes into `languages` (and `languageRules` when a kind differs).
 2. New option or value: add its texts to `src/locales/{en,de,es,fr,zh}.ts`, and `labels` to the published file.
 3. `npx vitest run` (the format, the two files, the dialog's rules) and the Docker flow.
 4. Publish the website file. Installed plugins pick it up within 12 hours.
