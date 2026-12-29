@@ -6,7 +6,7 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
-import { chatMarkdown, hasFullerQuotes, sameChat, shortQuote, toSavedTurn } from "../src/chatTurns";
+import { chatMarkdown, hasFullerQuotes, questionCallout, sameChat, shortQuote, toSavedTurn, turnMarkdown } from "../src/chatTurns";
 import { itemDocument } from "../src/notebookSave";
 import { folderSetting, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
@@ -48,6 +48,13 @@ describe("chat turns", () => {
     // The whole cited text is kept, for the dialog a click opens; Gemini Notebook's own are up to 4,000 characters.
     const kept = (length: number): number => toSavedTurn("Q", { text: "A", citations: [{ number: 1, sourceIds: ["s1"], text: "x".repeat(length) }] }, titles, (id) => id).citations[0].quote.length;
     expect([kept(400), kept(4000), kept(5000)]).toEqual([400, 4000, 4001]);
+    // An answer goes into a note with its question above it as a callout, and its sources under it.
+    const nl = String.fromCharCode(10);
+    expect(questionCallout(" When is the launch?" + nl + "And why? ")).toBe("> [!question]" + nl + "> When is the launch?" + nl + "> And why?");
+    expect(turnMarkdown({ question: "When is the launch?", answer: " In **March** [1]. " }, ["[1] [[Meeting notes]]", "[2] Web page"])).toBe(
+      ["> [!question]", "> When is the launch?", "", "In **March** [1].", "", "[1] [[Meeting notes]]", "[2] Web page"].join(nl),
+    );
+    expect(turnMarkdown({ question: "Why?", answer: "Because." }, [])).toBe(["> [!question]", "> Why?", "", "Because."].join(nl));
     // A conversation kept with cut texts takes the whole ones when it is read again; nothing else counts as fuller.
     const keptTurn = (quote: string) => ({ question: "Q", answer: "A", citations: [{ number: 1, title: "", quote, sourceIds: ["s1"] }] });
     expect(hasFullerQuotes([keptTurn("x".repeat(260) + "…")], [keptTurn("x".repeat(800))])).toBe(true);

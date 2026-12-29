@@ -57,8 +57,9 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   sources as notes**) saves several sources at once into a folder you choose. A source you switch off is left
   out of your questions and of the Studio items you generate. The **Sources** link above the question field,
   in the Studio tab and in the Generate dialog opens the same choice as a dialog, and says how many are in use.
-- **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your
-  note or copy it. Gemini Notebook answers in the language of your question.
+- **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your note,
+  with its question above it, or copy it. Inserting an answer the note already has asks first. Gemini Notebook
+  answers in the language of your question.
   - Click a citation number or its name to see the text the answer cites. Only that text is shown: no note or
     file is opened, and for a source that came from this vault the dialog says where it is. Inserting an
     answer includes Obsidian links for matching citations.

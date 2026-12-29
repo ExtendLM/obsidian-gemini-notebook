@@ -40,6 +40,19 @@ export const toSavedTurn = (
     }),
 });
 
+/** A question as a callout, the way a note shows who asked what. */
+export const questionCallout = (question: string): string =>
+  "> [!question]\n" +
+  question
+    .trim()
+    .split("\n")
+    .map((line) => "> " + line)
+    .join("\n");
+
+/** One question with its answer as they are inserted into a note: the question as a callout, the answer, its sources. */
+export const turnMarkdown = (turn: Pick<SavedTurn, "question" | "answer">, sources: readonly string[]): string =>
+  [questionCallout(turn.question), turn.answer.trim(), ...(sources.length > 0 ? [sources.join("\n")] : [])].join("\n\n");
+
 /**
  * A conversation as Markdown: an opening line, then every question as a callout with its answer and its
  * sources under it. `linkFor` gives the vault links of a citation whose source came from this vault.
@@ -47,12 +60,7 @@ export const toSavedTurn = (
 export const chatMarkdown = (intro: string, turns: readonly SavedTurn[], linkFor: (citation: SavedCitation) => string | null): string => {
   const parts = [intro];
   for (const turn of turns) {
-    const question = turn.question
-      .trim()
-      .split("\n")
-      .map((line) => "> " + line)
-      .join("\n");
-    parts.push("> [!question]\n" + question, turn.answer.trim());
+    parts.push(questionCallout(turn.question), turn.answer.trim());
     // One line per citation number; an answer can name the same number more than once.
     const sources = [...new Map(turn.citations.map((citation) => [citation.number, citation])).values()]
       .map((citation) => {

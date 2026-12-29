@@ -480,6 +480,50 @@ try {
   assert.deepEqual(following, { overflows: true, afterAsk: 0, roomLost: true, whileThinking: 0, afterAnswerGrew: 0, readerStays: true });
   step("the chat stays at its end while a question is answered, and leaves a reader who scrolled up alone");
 
+  // "Insert into note" puts the question above its answer, as a callout. A note that already has the answer
+  // is asked about first; cancelling leaves the note as it is.
+  const inserting = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const turn = plugin.savedChat(plugin.settings.notebook.id).turns[0];
+    const target = await app.vault.create("Insert target.md", "Before.");
+    await app.workspace.getLeaf(false).openFile(target);
+    await sleep(400);
+    const editor = app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view.editor;
+    // the cursor at the end of a line that has text: the callout still starts on a line of its own
+    editor.setCursor(0, "Before.".length);
+    const press = () => [...view.querySelectorAll(".extendlm-answer-actions")][0].querySelector("button:nth-of-type(2)");
+    const label = press().innerText;
+    const count = () => editor.getValue().split(turn.answer.trim()).length - 1;
+    const dialog = () => wait(() => q(".modal").find((modal) => modal.querySelector(".modal-title")?.innerText === "Insert again?"), 10000);
+    const button = (modal, text) => [...modal.querySelectorAll("button")].find((item) => item.innerText === text);
+    clearNotices();
+    press().click();
+    await wait(() => count() === 1, 10000);
+    const first = { text: editor.getValue(), notice: notices().find((text) => /Inserted into/.test(text)), asked: q(".modal").length };
+    // again: asked, and Cancel inserts nothing
+    press().click();
+    let modal = await dialog();
+    const asked = { text: modal.querySelector("p").innerText, buttons: [...modal.querySelectorAll("button")].map((item) => item.innerText).filter(Boolean) };
+    button(modal, "Cancel").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    await sleep(300);
+    const afterCancel = count();
+    // again, and this time it is meant
+    press().click();
+    modal = await dialog();
+    button(modal, "Insert again").click();
+    await wait(() => count() === 2, 10000);
+    const afterConfirm = count();
+    await app.vault.delete(target);
+    return { label, question: turn.question, answer: turn.answer.trim(), first, asked, afterCancel, afterConfirm };
+  `);
+  assert.equal(inserting.label, "Insert into note");
+  assert.ok(inserting.first.text.startsWith("Before.\n\n> [!question]\n> " + inserting.question + "\n\n" + inserting.answer + "\n\n[1] [["), "the note has no question above the answer: " + inserting.first.text.slice(0, 200));
+  assert.deepEqual([inserting.first.notice, inserting.first.asked], ["Inserted into “Insert target”.", 0]);
+  assert.deepEqual(inserting.asked, { text: "“Insert target” already has this answer. Insert it once more?", buttons: ["Insert again", "Cancel"] });
+  assert.deepEqual([inserting.afterCancel, inserting.afterConfirm], [1, 2]);
+  step("insert an answer into a note with its question; a second time asks first");
+
   // A citation shows the text it stands for, and says where its source is in the vault. Only that: the source
   // is not read, and no note is opened, so the file that is open stays open.
   const sourceReads = server.state.calls.get_notebook_source || 0;

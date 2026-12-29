@@ -9,7 +9,7 @@ import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
 import { uniqueAccounts } from "../accounts";
-import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn } from "../chatTurns";
+import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn, turnMarkdown } from "../chatTurns";
 import type { Account } from "../mcp/api";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
@@ -601,7 +601,8 @@ export class ChatView extends ItemView {
         const links = refs.get(citation.number)?.files.map((file) => this.app.fileManager.generateMarkdownLink(file, from).replace(/^!/, ""));
         return "[" + citation.number + "] " + (links?.join(", ") || citation.title);
       });
-      void this.insertIntoNote(sources.length ? turn.answer + "\n\n" + sources.join("\n") : turn.answer);
+      // The question goes into the note with its answer, as a callout above it.
+      void this.insertIntoNote(turn, turnMarkdown(turn, sources)).catch((error: unknown) => this.plugin.report(error));
     });
     // Only this question and its answer, in a note named after the question.
     const save = actions.createEl("button", { text: t("chat_save_turn"), attr: { "aria-label": t("chat_save_turn_tip") } });
@@ -743,21 +744,32 @@ export class ChatView extends ItemView {
     }
   }
 
-  /** At the cursor of the note that was last in use; without an open editor, at the end of the active note. */
-  private async insertIntoNote(markdown: string): Promise<void> {
+  /**
+   * At the cursor of the note that was last in use; without an open editor, at the end of the active note.
+   * A note that already has the answer is asked about first: inserting twice is rarely meant.
+   */
+  private async insertIntoNote(turn: Pick<SavedTurn, "answer">, markdown: string): Promise<void> {
     const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
     const view = leaf?.view instanceof MarkdownView ? leaf.view : null;
-    if (view?.file && view.getMode() === "source") {
-      view.editor.replaceSelection(markdown + "\n");
-      new Notice(t("chat_inserted", { title: view.file.basename }));
-      return;
-    }
+    const editing = view?.file && view.getMode() === "source" ? view : null;
     const file = view?.file ?? this.activeNote();
     if (!file) {
       new Notice(t("chat_no_note"));
       return;
     }
-    await this.app.vault.append(file, "\n\n" + markdown + "\n");
+    const answer = turn.answer.trim();
+    const has = answer !== "" && (editing ? editing.editor.getValue() : await this.app.vault.cachedRead(file)).includes(answer);
+    if (has && !(await confirm(this.app, { title: t("chat_insert_again_title"), text: t("chat_insert_again_text", { title: file.basename }), confirmLabel: t("chat_insert_again_button") }))) return;
+    // The note may have been closed while the question was open.
+    if (editing?.file === file) {
+      const editor = editing.editor;
+      const cursor = editor.getCursor("from");
+      // The question is a callout: it starts on a line of its own, after an empty one.
+      const lead = cursor.ch > 0 ? "\n\n" : cursor.line > 0 && editor.getLine(cursor.line - 1).trim() ? "\n" : "";
+      editor.replaceSelection(lead + markdown + "\n");
+    } else {
+      await this.app.vault.append(file, "\n\n" + markdown + "\n");
+    }
     new Notice(t("chat_inserted", { title: file.basename }));
   }
 }
