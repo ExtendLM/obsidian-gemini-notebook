@@ -1,4 +1,4 @@
-import { Modal, type App } from "obsidian";
+import { Modal, Notice, Setting, type App } from "obsidian";
 
 import { t } from "../i18n";
 
@@ -10,8 +10,8 @@ export interface CitedPassage {
 }
 
 /**
- * Shows the text a citation stands for. Only that text: the source is not read, and no note or file is
- * opened. For a source that came from this vault it says where the file is.
+ * Shows the text a citation stands for, with a button that copies it. Only that text: the source is not
+ * read, and no note or file is opened. For a source that came from this vault it says where the file is.
  */
 export class CitationModal extends Modal {
   constructor(
@@ -30,6 +30,16 @@ export class CitationModal extends Modal {
     const text = this.cited.text.trim().replace(/[ \t]*\n\s*/g, "\n");
     if (text) el.createEl("blockquote", { cls: "extendlm-cited-quote", text });
     if (this.cited.vaultPath) el.createDiv({ cls: "extendlm-muted extendlm-cited-vault", text: t("source_cited_in_vault", { path: this.cited.vaultPath }) });
+    const buttons = new Setting(el);
+    if (text) {
+      buttons.addButton((button) =>
+        button
+          .setButtonText(t("common_copy"))
+          .setCta()
+          .onClick(() => void navigator.clipboard.writeText(text).then(() => new Notice(t("common_copied")))),
+      );
+    }
+    buttons.addButton((button) => button.setButtonText(t("common_close")).onClick(() => this.close()));
   }
 
   override onClose(): void {

@@ -9,7 +9,7 @@ import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
 import { uniqueAccounts } from "../accounts";
-import { sameChat, shortQuote, toSavedTurn } from "../chatTurns";
+import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn } from "../chatTurns";
 import type { Account } from "../mcp/api";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
@@ -71,6 +71,15 @@ export class ChatView extends ItemView {
   private tab: SidebarTab = "chat";
   /** Where the conversation was scrolled to when another tab was opened; a hidden list forgets it. */
   private feedScroll: number | null = null;
+  /**
+   * The chat is at its newest end and stays there: when the space for it shrinks (the status area gains a
+   * line while a question is answered) or the newest answer grows, it follows. Scrolling up lets go of it.
+   */
+  private atEnd = true;
+  /** Where the chat was scrolled to when that was last reported, to tell scrolling up from the rest. */
+  private feedTop = 0;
+  private feedWatch: ResizeObserver | null = null;
+  private watchedAnswer: HTMLElement | null = null;
   private tabsEl: HTMLElement | null = null;
   private chatPaneEl: HTMLElement | null = null;
   private feedEl: HTMLElement | null = null;
@@ -152,6 +161,21 @@ export class ChatView extends ItemView {
     this.chatPaneEl = chatPane;
     this.studioPanel = new StudioPanel(root.createDiv({ cls: "extendlm-pane" }), this.plugin, () => this.renderTabs());
     this.feedEl = chatPane.createDiv({ cls: "extendlm-feed" });
+    const feed = this.feedEl;
+    this.registerDomEvent(feed, "scroll", () => {
+      // Hidden with its tab it has no place: what it was before stays.
+      if (feed.clientHeight === 0) return;
+      // Only the reader lets go of the end, by scrolling up. Being short of the end is not enough: the scroll
+      // that brought the chat there can be reported after the room for the chat has already changed.
+      if (feed.scrollHeight - feed.clientHeight - feed.scrollTop < 8) this.atEnd = true;
+      else if (feed.scrollTop < this.feedTop - 1) this.atEnd = false;
+      this.feedTop = feed.scrollTop;
+    });
+    this.feedWatch = new ResizeObserver(() => {
+      if (this.atEnd && feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight;
+    });
+    this.feedWatch.observe(feed);
+    this.register(() => this.feedWatch?.disconnect());
 
     const footer = chatPane.createDiv({ cls: "extendlm-footer" });
     this.footerEl = footer;
@@ -379,6 +403,11 @@ export class ChatView extends ItemView {
       }
       const shown = { conversationId: this.conversation?.notebookId === loaded.notebookId ? this.conversation.id : undefined, turns: this.turns };
       if (sameChat(shown, loaded)) {
+        // The same conversation, but kept with only the beginning of each cited text: it takes the whole texts.
+        if (hasFullerQuotes(this.turns, loaded.turns) && !this.abort && this.turnCount === turnsAtStart) {
+          this.showTurns(loaded.notebookId, loaded.conversationId, loaded.turns);
+          await this.plugin.replaceChat(loaded.notebookId, loaded.conversationId, loaded.turns);
+        }
         if (!automatic) new Notice(t("chat_restore_same"));
         return;
       }
@@ -436,6 +465,7 @@ export class ChatView extends ItemView {
   private scrollToNewest(tries = 40): void {
     const feed = this.feedEl;
     if (!feed) return;
+    this.atEnd = true;
     if (feed.clientHeight > 0) feed.scrollTop = feed.scrollHeight;
     else if (tries > 0) window.setTimeout(() => this.scrollToNewest(tries - 1), 50);
   }
@@ -509,7 +539,12 @@ export class ChatView extends ItemView {
     const waiting = bodyEl.createDiv({ cls: "extendlm-thinking" });
     waiting.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
     const statusEl = waiting.createSpan({ cls: "extendlm-muted", text: t("chat_thinking") });
+    // The question that was just asked is what is seen, and stays so while its answer arrives and grows.
+    this.atEnd = true;
     feed.scrollTop = feed.scrollHeight;
+    if (this.watchedAnswer) this.feedWatch?.unobserve(this.watchedAnswer);
+    this.watchedAnswer = bodyEl;
+    this.feedWatch?.observe(bodyEl);
     return { question, questionEl, bodyEl, statusEl };
   }
 
@@ -703,6 +738,7 @@ export class ChatView extends ItemView {
       this.abort = null;
       this.plugin.setActivity(null);
       this.renderControls();
+      this.atEnd = true;
       if (this.feedEl) this.feedEl.scrollTop = this.feedEl.scrollHeight;
     }
   }

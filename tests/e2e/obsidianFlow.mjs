@@ -435,6 +435,51 @@ try {
   assert.ok(server.state.questions[1].conversation_id, "the follow-up did not continue the conversation");
   step("ask in the sidebar, with citations and a follow-up");
 
+  // A question that was asked stays in sight: while it is answered the status area gains a line and the chat
+  // loses that much room, and the chat follows its end. A reader who scrolled up is left where they are.
+  const following = await inObsidian(`
+    const chatView = app.workspace.getLeavesOfType("extendlm-chat")[0].view;
+    const view = chatView.contentEl;
+    const feed = view.querySelector(".extendlm-feed");
+    const fromEnd = () => Math.round(feed.scrollHeight - feed.clientHeight - feed.scrollTop);
+    const startCount = chatView.turnCount;
+    const startNodes = new Set([...feed.children]);
+    const out = {};
+    try {
+      // enough waiting turns to fill the chat, as asking adds them
+      for (let i = 0; i < 14; i++) chatView.addTurn("Filling the chat " + (i + 1));
+      out.overflows = feed.scrollHeight > feed.clientHeight + 100;
+      out.afterAsk = fromEnd();
+      const roomBefore = feed.clientHeight;
+      plugin.setActivity("Thinking…");
+      await sleep(250);
+      out.roomLost = roomBefore - feed.clientHeight > 5;
+      out.whileThinking = fromEnd();
+      // the waiting bubble grows into an answer
+      const last = [...feed.querySelectorAll(".extendlm-answer")].pop();
+      last.createDiv({ text: "A long answer. ".repeat(200) });
+      await sleep(250);
+      out.afterAnswerGrew = fromEnd();
+      plugin.setActivity(null);
+      await sleep(250);
+      // the reader scrolls up to read: the next change does not pull them down
+      feed.scrollTop = 0;
+      await sleep(150);
+      plugin.setActivity("Thinking…");
+      await sleep(250);
+      out.readerStays = feed.scrollTop === 0;
+    } finally {
+      plugin.setActivity(null);
+      for (const node of [...feed.children]) if (!startNodes.has(node)) node.remove();
+      chatView.turnCount = startCount;
+      feed.scrollTop = feed.scrollHeight;
+    }
+    await sleep(150);
+    return out;
+  `);
+  assert.deepEqual(following, { overflows: true, afterAsk: 0, roomLost: true, whileThinking: 0, afterAnswerGrew: 0, readerStays: true });
+  step("the chat stays at its end while a question is answered, and leaves a reader who scrolled up alone");
+
   // A citation shows the text it stands for, and says where its source is in the vault. Only that: the source
   // is not read, and no note is opened, so the file that is open stays open.
   const sourceReads = server.state.calls.get_notebook_source || 0;
@@ -451,11 +496,17 @@ try {
       heading: shown.querySelector(".extendlm-section-label").innerText,
       passage: shown.querySelector(".extendlm-cited-quote").innerText,
       inVault: shown.querySelector(".extendlm-cited-vault")?.innerText ?? null,
-      buttons: [...shown.querySelectorAll(".modal-content button")].length,
+      buttons: [...shown.querySelectorAll(".modal-content button")].map((button) => button.innerText),
       sourceText: shown.querySelectorAll(".extendlm-source-text, .markdown-rendered").length,
     };
-    for (const bg of q(".modal-container .modal-bg")) bg.click();
-    await wait(() => q(".modal.extendlm-citation-modal").length === 0);
+    // Copy puts the cited text on the clipboard; Close closes the dialog.
+    clearNotices();
+    const press = (label) => [...shown.querySelectorAll(".modal-content button")].find((button) => button.innerText === label).click();
+    press("Copy");
+    viewer.copied = !!(await wait(() => notices().find((text) => text === "Copied."), 10000));
+    viewer.clipboard = await navigator.clipboard.readText().catch(() => "unreadable");
+    press("Close");
+    viewer.closed = !!(await wait(() => q(".modal.extendlm-citation-modal").length === 0, 10000));
     return { ...viewer, before, after: app.workspace.getActiveFile().path };
   `);
   const citedFile = FOLDER + "/" + journal()[0].title + ".md";
@@ -465,8 +516,11 @@ try {
     heading: "Cited passage",
     passage: "quoted text",
     inVault: "This source is in your vault: " + citedFile,
-    buttons: 0,
+    buttons: ["Copy", "Close"],
     sourceText: 0,
+    copied: true,
+    clipboard: "quoted text",
+    closed: true,
     before: FOLDER + "/Exported.md",
     after: FOLDER + "/Exported.md",
   });

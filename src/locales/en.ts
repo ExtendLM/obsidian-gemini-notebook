@@ -114,6 +114,7 @@ const en = {
   new_notebook_created_title: "Notebook created",
   new_notebook_created: "“{notebook}” was created in Gemini Notebook and is now the notebook in use.",
   common_ok: "OK",
+  common_close: "Close",
 
   send_no_notes: "There is nothing here that can be sent.",
   send_only_exported: "These notes were exported by ExtendLM, so they are not sent back. You can change this in the plugin settings.",

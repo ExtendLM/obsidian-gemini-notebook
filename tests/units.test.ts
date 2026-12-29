@@ -6,7 +6,7 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
-import { chatMarkdown, sameChat, shortQuote, toSavedTurn } from "../src/chatTurns";
+import { chatMarkdown, hasFullerQuotes, sameChat, shortQuote, toSavedTurn } from "../src/chatTurns";
 import { itemDocument } from "../src/notebookSave";
 import { folderSetting, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
@@ -48,6 +48,12 @@ describe("chat turns", () => {
     // The whole cited text is kept, for the dialog a click opens; Gemini Notebook's own are up to 4,000 characters.
     const kept = (length: number): number => toSavedTurn("Q", { text: "A", citations: [{ number: 1, sourceIds: ["s1"], text: "x".repeat(length) }] }, titles, (id) => id).citations[0].quote.length;
     expect([kept(400), kept(4000), kept(5000)]).toEqual([400, 4000, 4001]);
+    // A conversation kept with cut texts takes the whole ones when it is read again; nothing else counts as fuller.
+    const keptTurn = (quote: string) => ({ question: "Q", answer: "A", citations: [{ number: 1, title: "", quote, sourceIds: ["s1"] }] });
+    expect(hasFullerQuotes([keptTurn("x".repeat(260) + "…")], [keptTurn("x".repeat(800))])).toBe(true);
+    expect(hasFullerQuotes([keptTurn("x".repeat(800))], [keptTurn("x".repeat(800))])).toBe(false);
+    expect(hasFullerQuotes([keptTurn("short and whole")], [keptTurn("short and whole, with more")])).toBe(false);
+    expect(hasFullerQuotes([keptTurn("x".repeat(260) + "…")], [])).toBe(false);
     // A list shows its beginning.
     expect([shortQuote("x".repeat(260)).length, shortQuote("x".repeat(400)).length, shortQuote("x".repeat(400)).endsWith("…")]).toEqual([260, 261, true]);
   });

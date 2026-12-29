@@ -116,6 +116,7 @@ const de: Record<keyof typeof en, string> = {
   new_notebook_created_title: "Notebook erstellt",
   new_notebook_created: "„{notebook}“ wurde in Gemini Notebook erstellt und ist jetzt das verwendete Notebook.",
   common_ok: "OK",
+  common_close: "Schließen",
 
   send_no_notes: "Hier gibt es nichts, was gesendet werden kann.",
   send_only_exported: "Diese Notizen wurden von ExtendLM exportiert und werden deshalb nicht zurückgesendet. Das lässt sich in den Plugin-Einstellungen ändern.",

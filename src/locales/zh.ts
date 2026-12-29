@@ -116,6 +116,7 @@ const zh: Record<keyof typeof en, string> = {
   new_notebook_created_title: "笔记本已创建",
   new_notebook_created: "“{notebook}”已在 Gemini Notebook 中创建，现在是当前使用的笔记本。",
   common_ok: "确定",
+  common_close: "关闭",
 
   send_no_notes: "这里没有可以发送的内容。",
   send_only_exported: "这些笔记是由 ExtendLM 导出的，因此不会再发回去。可以在插件设置中更改。",

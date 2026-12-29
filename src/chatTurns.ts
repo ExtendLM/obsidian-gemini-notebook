@@ -72,3 +72,15 @@ export const sameChat = (shown: { conversationId: string | undefined; turns: rea
   shown.conversationId === loaded.conversationId &&
   shown.turns.length === loaded.turns.length &&
   shown.turns.every((turn, index) => turn.question === loaded.turns[index].question);
+
+/**
+ * Whether a conversation that was read again has more of a cited text than the kept one: turns kept by an
+ * earlier version have only the beginning of each, ending in "…".
+ */
+export const hasFullerQuotes = (kept: readonly SavedTurn[], loaded: readonly SavedTurn[]): boolean =>
+  kept.some((turn, index) =>
+    turn.citations.some((citation, at) => {
+      const other = loaded[index]?.citations[at];
+      return other !== undefined && other.number === citation.number && citation.quote.endsWith("…") && other.quote.length > citation.quote.length;
+    }),
+  );

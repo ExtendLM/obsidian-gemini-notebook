@@ -116,6 +116,7 @@ const es: Record<keyof typeof en, string> = {
   new_notebook_created_title: "Cuaderno creado",
   new_notebook_created: "«{notebook}» se ha creado en Gemini Notebook y ahora es el cuaderno en uso.",
   common_ok: "Aceptar",
+  common_close: "Cerrar",
 
   send_no_notes: "Aquí no hay nada que se pueda enviar.",
   send_only_exported: "Estas notas las exportó ExtendLM, así que no se envían de vuelta. Puedes cambiarlo en los ajustes del plugin.",
