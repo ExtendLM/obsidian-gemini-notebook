@@ -639,18 +639,49 @@ button.extendlm-select-notebook {
 }
 
 /* The Studio list's heading with the choice of one kind of item at its end. */
-.extendlm-studio-filter {
+/* Above a list in the sidebar: a search by title, then the type, the order and what is done with several items. */
+.extendlm-list-controls {
   display: flex;
   flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--size-4-2);
+  flex-direction: column;
+  gap: var(--size-2-2);
   margin-top: var(--size-4-1);
 }
 
-.extendlm-studio-filter select {
-  max-width: 60%;
+.extendlm-list-search {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.extendlm-list-search-input {
+  flex: 1;
+  min-width: 0;
   font-size: var(--font-ui-smaller);
+}
+
+.extendlm-list-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-2-2);
+}
+
+.extendlm-list-row select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  font-size: var(--font-ui-smaller);
+}
+
+/* "Save several…" goes to the end of the row. */
+.extendlm-list-row .extendlm-small-button {
+  margin-inline-start: auto;
+}
+
+/* In a dialog the two lists stand under the field that filters by title. */
+.extendlm-import-view {
+  margin-top: var(--size-4-2);
 }
 
 /* The question types of a quiz: several boxes, one under the other. */
@@ -776,4 +807,31 @@ button.extendlm-sources-link:hover {
 .extendlm-cited-vault {
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+/* What can be done with the whole conversation, above the field for the next question. */
+.extendlm-chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+}
+
+.extendlm-chat-actions.is-hidden {
+  display: none;
+}
+
+/* In a dialog that lists things to tick: the title takes the room, a quieter note follows it. */
+.extendlm-import-row .extendlm-import-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.extendlm-import-row .extendlm-import-detail {
+  flex: none;
+  font-size: var(--font-ui-smaller);
+}
+
+/* "Sync now" while the chat is brought up to date: a turning ring before the words. */
+.extendlm-button-spinner {
+  margin-inline-end: var(--size-2-2);
 }

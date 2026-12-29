@@ -28,10 +28,10 @@ const memoryVault = () => {
 /** A notebook with two sources (one sent from the vault), a note, four Studio items and a chat. */
 const notebookData = () => ({
   sources: [
-    { id: "s1", title: "Launch plan: Q3/Q4", kind: "source" as const, ready: true, failed: false },
-    { id: "s2", title: "From my vault", kind: "source" as const, ready: true, failed: false },
-    { id: "s3", title: "Still processing", kind: "source" as const, ready: false, failed: false },
-    { id: "n1", title: "A note", kind: "note" as const, ready: true, failed: false },
+    { id: "s1", title: "Launch plan: Q3/Q4", kind: "source" as const, ready: true, failed: false, type: "" },
+    { id: "s2", title: "From my vault", kind: "source" as const, ready: true, failed: false, type: "" },
+    { id: "s3", title: "Still processing", kind: "source" as const, ready: false, failed: false, type: "" },
+    { id: "n1", title: "A note", kind: "note" as const, ready: true, failed: false, type: "" },
   ],
   texts: { s1: "The launch moves to **March**." } as Record<string, string>,
   notes: [{ id: "n1", title: "A note", content: "Remember the budget." }],
@@ -169,7 +169,7 @@ describe("saving a whole notebook", () => {
 
   it("goes on after an item that fails, and stops when nothing more can work", async () => {
     const { data, files, record, request, reader } = setup();
-    data.sources.push({ id: "s4", title: "Gone", kind: "source", ready: true, failed: false });
+    data.sources.push({ id: "s4", title: "Gone", kind: "source", ready: true, failed: false, type: "" });
     const report = await saveNotebook(request());
     expect(report).toMatchObject({ written: 9, failed: 1 });
     // The index does not link to a file that was not written.

@@ -24,6 +24,23 @@ export interface SavedChat {
   turns: SavedTurn[];
 }
 
+/** The chat note that is kept in sync with Gemini Notebook: the one that was saved last. */
+export interface SyncedChatNote {
+  path: string;
+  notebookId: string;
+  authUserId: string;
+  conversationId: string;
+  /** How many turns of the conversation the note had when it was last written to. */
+  turns: number;
+}
+
+const readSyncedChatNote = (value: unknown): SyncedChatNote | undefined => {
+  if (typeof value !== "object" || value === null) return undefined;
+  const note = value as Partial<Record<keyof SyncedChatNote, unknown>>;
+  if (typeof note.path !== "string" || !note.path || typeof note.notebookId !== "string" || typeof note.authUserId !== "string" || typeof note.conversationId !== "string") return undefined;
+  return { path: note.path, notebookId: note.notebookId, authUserId: note.authUserId, conversationId: note.conversationId, turns: typeof note.turns === "number" && note.turns >= 0 ? Math.floor(note.turns) : 0 };
+};
+
 export interface PluginSettings {
   /** Another MCP server, for testing. Not shown in the settings tab. */
   serverUrl?: string;
@@ -41,6 +58,13 @@ export interface PluginSettings {
   studioFolder: string;
   /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
   chatFolder: string;
+  /** Every 15 minutes the sidebar's chat and the chat note saved last are brought up to date from Gemini Notebook. */
+  chatSync: boolean;
+  /** The order the Studio tab and the Sources tab list their items in; a list falls back to one it offers. */
+  studioOrder?: string;
+  sourceOrder?: string;
+  /** The chat note that is kept in sync: the entire chat that was saved last. */
+  chatNote?: SyncedChatNote;
   /** Vault folder for sources saved as notes; empty asks every time, "/" is the vault's top folder. */
   sourceFolder: string;
   /** Vault folder that holds the notebooks saved whole, each in a folder of its own; empty is the vault's top folder. */
@@ -72,6 +96,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   outputLanguage: "",
   studioFolder: "",
   chatFolder: "",
+  chatSync: true,
   sourceFolder: "",
   notebookFolder: "Gemini Notebook",
   notebookInclude: INCLUDE_ALL,
@@ -95,6 +120,8 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   disabledSources: saved?.disabledSources ?? {},
   jobs: Array.isArray(saved?.jobs) ? saved.jobs : [],
   chats: saved?.chats ?? {},
+  chatSync: saved?.chatSync !== false,
+  chatNote: readSyncedChatNote(saved?.chatNote),
   lastNotebooks: saved?.lastNotebooks ?? {},
   notebookInclude: { ...INCLUDE_ALL, ...saved?.notebookInclude },
   notebookSaves: saved?.notebookSaves ?? {},

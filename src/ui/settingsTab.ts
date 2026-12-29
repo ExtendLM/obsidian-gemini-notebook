@@ -9,6 +9,7 @@ import type ExtendLMPlugin from "../main";
 import { describeError } from "../messages";
 import { notebookLabel } from "../settings";
 import { folderSetting } from "../savedFolder";
+import { addSyncNow } from "./chatSyncRow";
 import { FolderSuggest } from "./fileSuggest";
 
 interface Row {
@@ -161,6 +162,20 @@ export class SettingsTab extends PluginSettingTab {
             });
             new FolderSuggest(this.app, text.inputEl);
           }),
+      },
+      {
+        name: t("settings_chat_sync_name"),
+        desc: () => t("settings_chat_sync_desc") + " " + (plugin.settings.chatNote ? t("chat_sync_note", { path: plugin.settings.chatNote.path }) : t("chat_sync_none")),
+        build: (setting) => {
+          if (plugin.settings.chatSync) addSyncNow(setting, plugin, () => this.redraw());
+          setting.addToggle((toggle) =>
+            toggle.setValue(plugin.settings.chatSync).onChange(async (value) => {
+              plugin.settings.chatSync = value;
+              await plugin.saveSettings();
+              this.redraw();
+            }),
+          );
+        },
       },
       {
         name: t("settings_source_folder_name"),

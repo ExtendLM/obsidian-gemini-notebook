@@ -130,7 +130,7 @@ interface PlannedFile {
 export const SAVE_SUBFOLDERS = { sources: "Sources", notes: "Notes", studio: "Studio", attachments: "Studio/attachments", chat: "Chat" } as const;
 
 /** A chat is read whole, up to this many turns. */
-const CHAT_TURNS = 2000;
+export const CHAT_TURNS = 2000;
 
 // ---- names and paths: valid on Windows, macOS and Linux, and linkable in Obsidian
 

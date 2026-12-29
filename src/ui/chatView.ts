@@ -9,11 +9,13 @@ import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
 import { uniqueAccounts } from "../accounts";
-import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn, turnMarkdown } from "../chatTurns";
+import { hasLaterTurns } from "../chatSync";
+import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn, turnMarkdown, wholeChatTurns } from "../chatTurns";
+import { CHAT_TURNS } from "../notebookSave";
 import type { Account } from "../mcp/api";
 import { isMcpError } from "../mcp/errors";
 import { describeError, errorHelp } from "../messages";
-import { notebookLabel, type SavedTurn } from "../settings";
+import { MAX_SAVED_TURNS, notebookLabel, type SavedTurn } from "../settings";
 import { citationId, linkedPath } from "../sync";
 import { CitationModal } from "./citationModal";
 import { linkCitationMarkers, type CitationLink } from "./citations";
@@ -84,6 +86,9 @@ export class ChatView extends ItemView {
   private chatPaneEl: HTMLElement | null = null;
   private feedEl: HTMLElement | null = null;
   private chipsEl: HTMLElement | null = null;
+  private chatActionsEl: HTMLElement | null = null;
+  /** Which of the two buttons for the whole conversation waits while its earlier turns are read. */
+  private wholeBusy: "insert" | "save" | null = null;
   private accountEl: HTMLElement | null = null;
   /** The browser's Google accounts; null until they were read. */
   private accounts: Account[] | null = null;
@@ -179,6 +184,8 @@ export class ChatView extends ItemView {
 
     const footer = chatPane.createDiv({ cls: "extendlm-footer" });
     this.footerEl = footer;
+    // What can be done with the whole conversation, above the field for the next question.
+    this.chatActionsEl = footer.createDiv({ cls: "extendlm-chat-actions is-hidden" });
     this.chipsEl = footer.createDiv({ cls: "extendlm-chips" });
     const inputRow = footer.createDiv({ cls: "extendlm-input-row" });
     this.inputEl = inputRow.createEl("textarea", { cls: "extendlm-input", attr: { placeholder: t("chat_placeholder"), rows: "2", maxlength: String(QUESTION_MAX_CHARS) } });
@@ -373,6 +380,7 @@ export class ChatView extends ItemView {
     this.turnCount = 0;
     this.turns = [];
     this.renderEmpty();
+    this.renderChatActions();
   }
 
   /**
@@ -439,16 +447,64 @@ export class ChatView extends ItemView {
       new Notice(t("chat_save_none"));
       return;
     }
-    await this.saveTurns(this.turns);
+    try {
+      const turns = await this.wholeChat("save");
+      if (turns) await this.saveTurns(turns);
+    } catch (error) {
+      this.plugin.report(error);
+    }
+  }
+
+  /**
+   * Every turn of the conversation on screen. The sidebar keeps a conversation's newest turns; once it holds
+   * that many there may be earlier ones, and they are read from Gemini Notebook while the button shows a
+   * spinner. Null while such a read is already under way.
+   */
+  private async wholeChat(which: "insert" | "save"): Promise<readonly SavedTurn[] | null> {
+    const notebookId = this.shownNotebookId;
+    const shown = { conversationId: this.conversation?.id, turns: [...this.turns] };
+    if (shown.turns.length < MAX_SAVED_TURNS || shown.conversationId === undefined) return shown.turns;
+    if (this.wholeBusy) return null;
+    this.wholeBusy = which;
+    this.renderChatActions(true);
+    try {
+      const read = await this.plugin.notebookChat(CHAT_TURNS);
+      return read.notebookId === notebookId ? wholeChatTurns(shown, read) : shown.turns;
+    } finally {
+      this.wholeBusy = null;
+      this.renderChatActions(true);
+    }
   }
 
   private async saveTurns(turns: readonly SavedTurn[], name?: string): Promise<void> {
     try {
-      const path = await this.plugin.saveChat(turns, name);
-      if (path !== null) new Notice(t("chat_saved", { path }));
+      // The entire chat is kept in sync afterwards; one answer on its own is not.
+      const path = await this.plugin.saveChat(turns, name, name === undefined ? this.conversation?.id : undefined);
+      if (path !== null) new Notice(t("chat_saved", { path }) + (this.plugin.settings.chatNote?.path === path ? "\n" + t("chat_sync_saved") : ""));
     } catch (error) {
       this.plugin.report(error);
     }
+  }
+
+  /** Whether the chat shows a conversation of this notebook that Gemini Notebook knows, and is at rest. */
+  followsConversation(notebookId: string): boolean {
+    return this.shownNotebookId === notebookId && this.conversation?.notebookId === notebookId && this.conversation.id !== undefined && this.turns.length > 0 && !this.abort && !this.loadingChat;
+  }
+
+  /** Whether that conversation, read again, goes on after the last question shown here. */
+  goesOnAfter(conversationId: string | undefined, turns: readonly Pick<SavedTurn, "question">[]): boolean {
+    return this.conversation?.id === conversationId && hasLaterTurns(this.turns, turns);
+  }
+
+  /**
+   * Auto sync: takes over the conversation on screen as Gemini Notebook holds it now, when questions were
+   * asked in the browser since. Another conversation, or one that is being answered, is left alone.
+   */
+  async follow(loaded: { notebookId: string; conversationId: string | undefined; turns: readonly SavedTurn[] }): Promise<boolean> {
+    if (!this.followsConversation(loaded.notebookId) || !this.goesOnAfter(loaded.conversationId, loaded.turns)) return false;
+    this.showTurns(loaded.notebookId, loaded.conversationId, loaded.turns);
+    await this.plugin.replaceChat(loaded.notebookId, loaded.conversationId, loaded.turns);
+    return true;
   }
 
   /** Puts a conversation on screen in place of the one that is there. */
@@ -456,6 +512,7 @@ export class ChatView extends ItemView {
     this.conversation = { notebookId, id: conversationId };
     this.turnCount = 0;
     this.turns = [...turns];
+    this.renderChatActions();
     this.renderEmpty();
     // It opens at its newest answer, as it was left.
     void Promise.all(turns.map((turn) => this.renderAnswer(this.addTurn(turn.question).bodyEl, turn))).then(() => this.scrollToNewest());
@@ -477,6 +534,7 @@ export class ChatView extends ItemView {
     this.turnCount = 0;
     this.turns = [];
     this.renderEmpty();
+    this.renderChatActions();
     const notebookId = this.shownNotebookId;
     if (notebookId === undefined || !this.feedEl) return;
     const saved = this.plugin.savedChat(notebookId);
@@ -554,7 +612,6 @@ export class ChatView extends ItemView {
     body.removeClass("is-pending");
     const answer = body.createDiv({ cls: "extendlm-answer-text markdown-rendered" });
     await MarkdownRenderer.render(this.app, turn.answer, answer, "", this);
-    const refs = new Map<number, { files: TFile[]; quote: string }>();
     // A click on a citation shows the text it stands for, and where its source is in this vault when it came
     // from it. Only that: the source is not read, and no note or file is opened.
     const links = new Map<number, CitationLink>();
@@ -574,7 +631,6 @@ export class ChatView extends ItemView {
         const inVault = [...files][0];
         // The source as it is called here: the vault file's name when it came from this vault.
         const title = inVault?.basename || citation.title || t("notebook_untitled");
-        if (inVault) refs.set(citation.number, { files: [...files], quote: citation.quote });
         if (citation.quote.trim() || inVault) {
           const show = (): void => new CitationModal(this.app, { title: citation.title || title, text: citation.quote, vaultPath: inVault?.path }).open();
           links.set(citation.number, { label: inVault?.path ?? title, open: show });
@@ -596,13 +652,9 @@ export class ChatView extends ItemView {
     });
     const insert = actions.createEl("button", { text: t("chat_insert") });
     insert.addEventListener("click", () => {
-      const from = this.activeNote()?.path ?? "";
-      const sources = turn.citations.map((citation) => {
-        const links = refs.get(citation.number)?.files.map((file) => this.app.fileManager.generateMarkdownLink(file, from).replace(/^!/, ""));
-        return "[" + citation.number + "] " + (links?.join(", ") || citation.title);
-      });
+      const sources = this.sourceLines(turn, notebookId, this.activeNote()?.path ?? "");
       // The question goes into the note with its answer, as a callout above it.
-      void this.insertIntoNote(turn, turnMarkdown(turn, sources)).catch((error: unknown) => this.plugin.report(error));
+      void this.insertIntoNote([turn], turnMarkdown(turn, sources), "answer").catch((error: unknown) => this.plugin.report(error));
     });
     // Only this question and its answer, in a note named after the question.
     const save = actions.createEl("button", { text: t("chat_save_turn"), attr: { "aria-label": t("chat_save_turn_tip") } });
@@ -685,6 +737,58 @@ export class ChatView extends ItemView {
     add.addEventListener("click", () => void this.addContextFile());
   }
 
+  /** "Insert entire chat" and "Save entire chat": there once the conversation has a question with its answer. */
+  private renderChatActions(again = false): void {
+    const el = this.chatActionsEl;
+    if (!el) return;
+    const has = this.turns.length > 0;
+    if (!again && has === el.childElementCount > 0) return;
+    el.empty();
+    el.toggleClass("is-hidden", !has);
+    if (!has) return;
+    const button = (which: "insert" | "save", icon: string, label: string, tip: string, work: () => void): void => {
+      const item = el.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": tip } });
+      // While the earlier turns of a long conversation are read, the button that was pressed turns and both wait.
+      const mark = item.createSpan({ cls: "extendlm-button-icon" });
+      if (this.wholeBusy === which) mark.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+      else setIcon(mark, icon);
+      item.createSpan({ text: label });
+      item.disabled = this.wholeBusy !== null;
+      item.addEventListener("click", work);
+    };
+    button("insert", "file-input", t("chat_insert_all"), t("chat_insert_all_tip"), () => void this.insertChat().catch((error: unknown) => this.plugin.report(error)));
+    button("save", "save-all", t("chat_save_all"), t("command_save_chat"), () => void this.saveAsNote());
+  }
+
+  /** An answer's sources as lines for a note: one for each citation number, with links to the files of this vault. */
+  private sourceLines(turn: SavedTurn, notebookId: string | undefined, from: string): string[] {
+    const { sent, sentNotes } = this.plugin.settings;
+    const lines = new Map<number, string>();
+    for (const citation of turn.citations) {
+      if (lines.has(citation.number)) continue;
+      const links: string[] = [];
+      for (const id of citation.sourceIds ?? []) {
+        const path = notebookId ? (linkedPath(sent, notebookId, id) ?? linkedPath(sentNotes, notebookId, id)) : undefined;
+        const file = path ? this.app.vault.getFileByPath(path) : null;
+        const link = file ? this.app.fileManager.generateMarkdownLink(file, from).replace(/^!/, "") : "";
+        if (link && !links.includes(link)) links.push(link);
+      }
+      lines.set(citation.number, "[" + citation.number + "] " + (links.join(", ") || citation.title));
+    }
+    return [...lines.values()];
+  }
+
+  /** Every question with its answer into the note, in the order they were asked. */
+  private async insertChat(): Promise<void> {
+    if (this.turns.length === 0) return;
+    const notebookId = this.shownNotebookId;
+    const turns = await this.wholeChat("insert");
+    if (!turns || turns.length === 0) return;
+    const from = this.activeNote()?.path ?? "";
+    const markdown = turns.map((turn) => turnMarkdown(turn, this.sourceLines(turn, notebookId, from))).join("\n\n");
+    await this.insertIntoNote(turns, markdown, "chat");
+  }
+
   private renderControls(): void {
     const busy = this.abort !== null;
     this.askButton?.setText(busy ? t("common_cancel") : t("chat_ask"));
@@ -722,6 +826,7 @@ export class ChatView extends ItemView {
       const saved = toSavedTurn(question, result.answer, result.titles, (id) => citationId(this.plugin.settings.sent, result.notebookId, id));
       await this.renderAnswer(turn.bodyEl, saved);
       this.turns.push(saved);
+      this.renderChatActions();
       await this.plugin.rememberTurn(result.notebookId, result.answer.conversationId, saved);
     } catch (error) {
       if (isMcpError(error) && error.kind === "cancelled") {
@@ -748,7 +853,7 @@ export class ChatView extends ItemView {
    * At the cursor of the note that was last in use; without an open editor, at the end of the active note.
    * A note that already has the answer is asked about first: inserting twice is rarely meant.
    */
-  private async insertIntoNote(turn: Pick<SavedTurn, "answer">, markdown: string): Promise<void> {
+  private async insertIntoNote(turns: readonly Pick<SavedTurn, "answer">[], markdown: string, what: "answer" | "chat"): Promise<void> {
     const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
     const view = leaf?.view instanceof MarkdownView ? leaf.view : null;
     const editing = view?.file && view.getMode() === "source" ? view : null;
@@ -757,9 +862,10 @@ export class ChatView extends ItemView {
       new Notice(t("chat_no_note"));
       return;
     }
-    const answer = turn.answer.trim();
-    const has = answer !== "" && (editing ? editing.editor.getValue() : await this.app.vault.cachedRead(file)).includes(answer);
-    if (has && !(await confirm(this.app, { title: t("chat_insert_again_title"), text: t("chat_insert_again_text", { title: file.basename }), confirmLabel: t("chat_insert_again_button") }))) return;
+    const content = editing ? editing.editor.getValue() : await this.app.vault.cachedRead(file);
+    const has = turns.some((turn) => turn.answer.trim() !== "" && content.includes(turn.answer.trim()));
+    const again = t(what === "chat" ? "chat_insert_all_again_text" : "chat_insert_again_text", { title: file.basename });
+    if (has && !(await confirm(this.app, { title: t("chat_insert_again_title"), text: again, confirmLabel: t("chat_insert_again_button") }))) return;
     // The note may have been closed while the question was open.
     if (editing?.file === file) {
       const editor = editing.editor;

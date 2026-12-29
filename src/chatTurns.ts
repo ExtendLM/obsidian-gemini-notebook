@@ -40,6 +40,18 @@ export const toSavedTurn = (
     }),
 });
 
+export interface ChatSide {
+  conversationId: string | undefined;
+  turns: readonly SavedTurn[];
+}
+
+/**
+ * The turns that "Insert entire chat" and "Save entire chat" work on. The sidebar holds a conversation's newest
+ * turns only; what Gemini Notebook holds is taken when it is that same conversation and it has no fewer turns.
+ */
+export const wholeChatTurns = (shown: ChatSide, read: ChatSide): readonly SavedTurn[] =>
+  shown.conversationId !== undefined && shown.conversationId === read.conversationId && read.turns.length >= shown.turns.length ? read.turns : shown.turns;
+
 /** A question as a callout, the way a note shows who asked what. */
 export const questionCallout = (question: string): string =>
   "> [!question]\n" +
@@ -57,21 +69,22 @@ export const turnMarkdown = (turn: Pick<SavedTurn, "question" | "answer">, sourc
  * A conversation as Markdown: an opening line, then every question as a callout with its answer and its
  * sources under it. `linkFor` gives the vault links of a citation whose source came from this vault.
  */
-export const chatMarkdown = (intro: string, turns: readonly SavedTurn[], linkFor: (citation: SavedCitation) => string | null): string => {
-  const parts = [intro];
-  for (const turn of turns) {
-    parts.push(questionCallout(turn.question), turn.answer.trim());
-    // One line per citation number; an answer can name the same number more than once.
-    const sources = [...new Map(turn.citations.map((citation) => [citation.number, citation])).values()]
-      .map((citation) => {
-        const name = linkFor(citation) ?? citation.title;
-        const quote = shortQuote(citation.quote.replace(/\s+/g, " ").trim());
-        return name || quote ? "[" + citation.number + "] " + [name, quote].filter(Boolean).join(": ") : "";
-      })
-      .filter(Boolean);
-    if (sources.length > 0) parts.push(sources.join("\n"));
-  }
-  return parts.join("\n\n") + "\n";
+export const chatMarkdown = (intro: string, turns: readonly SavedTurn[], linkFor: (citation: SavedCitation) => string | null): string =>
+  [intro, ...turns.map((turn) => chatTurnMarkdown(turn, linkFor))].join("\n\n") + "\n";
+
+/** One turn of a saved conversation: the question as a callout, the answer, and a line for each of its sources. */
+export const chatTurnMarkdown = (turn: SavedTurn, linkFor: (citation: SavedCitation) => string | null): string => {
+  const parts = [questionCallout(turn.question), turn.answer.trim()];
+  // One line per citation number; an answer can name the same number more than once.
+  const sources = [...new Map(turn.citations.map((citation) => [citation.number, citation])).values()]
+    .map((citation) => {
+      const name = linkFor(citation) ?? citation.title;
+      const quote = shortQuote(citation.quote.replace(/\s+/g, " ").trim());
+      return name || quote ? "[" + citation.number + "] " + [name, quote].filter(Boolean).join(": ") : "";
+    })
+    .filter(Boolean);
+  if (sources.length > 0) parts.push(sources.join("\n"));
+  return parts.join("\n\n");
 };
 
 /** Whether the sidebar already shows this conversation from Gemini Notebook. */

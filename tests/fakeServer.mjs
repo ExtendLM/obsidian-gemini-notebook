@@ -248,9 +248,9 @@ export const startFakeServer = async (port = 0) => {
         : name === "list_notebook_notes"
           ? (notebook(args)?.notes || []).map((item) => ({ id: item.id, notebook_id: args.notebook_id, title: item.title }))
           : name === "list_notebook_artifacts"
-            ? (notebook(args)?.artifacts || []).map((item) => ({ id: item.id, title: item.title, type_code: 1, kind: ["audio", "video"].includes(item.kind) ? item.kind + "_overview" : item.kind, lifecycle: item.lifecycle, is_generating: item.lifecycle === "generating", is_ready: item.lifecycle === "ready", source_ids: [] }))
+            ? (notebook(args)?.artifacts || []).map((item) => ({ id: item.id, title: item.title, type_code: 1, kind: ["audio", "video"].includes(item.kind) ? item.kind + "_overview" : item.kind, created_at_seconds: item.created, lifecycle: item.lifecycle, is_generating: item.lifecycle === "generating", is_ready: item.lifecycle === "ready", source_ids: [] }))
             // Like Gemini Notebook, the source list also holds the notebook's notes.
-            : [...(notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "source" })), ...(notebook(args)?.notes || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "note" }))];
+            : [...(notebook(args)?.sources || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "source", type: item.type || (item.url ? "URL" : item.file ? "PDF" : "TEXT") })), ...(notebook(args)?.notes || []).map((item) => ({ id: item.id, title: item.title, source_status: "ready", item_kind: "note", type: "NOTE" }))];
       if (name !== "list_notebooks" && !notebook(args)) return toolError("notebook_not_found");
       const start = args.cursor ? Number(args.cursor.replace("page_", "")) : 0;
       const size = Math.min(args.limit || 200, state.pageSize);

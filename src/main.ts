@@ -2,14 +2,14 @@
 // its Studio items, through the ExtendLM MCP server and the ExtendLM extension in the user's browser. This
 // file holds the plugin's state and actions; the windows are in ui/, the server calls in mcp/.
 
-import { getLanguage, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { getLanguage, MarkdownView, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 
 import { currentAccount } from "./accounts";
 import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
 import { LinkedNotes } from "./linkedNotes";
 import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
-import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type Notebook, type NotebookSource, type NotebookTarget, type SourceText } from "./mcp/api";
+import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type ChatTurn, type Notebook, type NotebookChat, type NotebookSource, type NotebookTarget, type SourceText } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -17,18 +17,20 @@ import { randomToken } from "./mcp/pkce";
 import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
-import { chatMarkdown, toSavedTurn } from "./chatTurns";
-import { itemDocument, saveNotebook, type SaveVault } from "./notebookSave";
+import { addedText, CHAT_SYNC_MS, turnsToAdd } from "./chatSync";
+import { chatMarkdown, chatTurnMarkdown, toSavedTurn } from "./chatTurns";
+import { CHAT_TURNS, itemDocument, saveNotebook, type SaveVault } from "./notebookSave";
 import { folderSetting, rememberedFolder } from "./savedFolder";
 import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
-import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn } from "./settings";
+import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn, type SyncedChatNote } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
 import { offAfterChoice, sameIds, sourceSelection } from "./sourceSelection";
 import type { StudioConfig, StudioKind, StudioLanguage } from "./studioConfig";
 import { afterStudioConfigRead, isStudioConfigDue, readStudioConfig, savedStudioConfig, studioConfigUrl } from "./studioConfigLoader";
-import { languagesFor, matchLanguage, requestOptions, studioKindsFrom, type StudioKindInfo } from "./studioKinds";
+import { languagesFor, matchLanguage, requestOptions, STUDIO_SAVE_FORMATS, studioKindsFrom, type StudioKindInfo } from "./studioKinds";
 import { citationId, linkedPath, NoteSync, type NoteItem, type SendKind, type SendReport } from "./sync";
+import { renderChatSyncRow } from "./ui/chatSyncRow";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm, showMessage } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
@@ -40,6 +42,8 @@ import { chooseNotebookSave } from "./ui/notebookSaveModal";
 import { accountLabel, NEW_NOTEBOOK, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
+import { sourceTypeKey, sourceTypeLabel } from "./ui/sourceTypes";
+import { kindKey, kindLabel } from "./ui/studioPanel";
 import { promptText } from "./ui/textPrompt";
 
 const ACCOUNTS_CACHE_MS = 60_000;
@@ -108,6 +112,10 @@ export default class ExtendLMPlugin extends Plugin {
   private sync!: NoteSync;
   private linkedNotes!: LinkedNotes;
   private notesBusy = false;
+  private studioSaveBusy = false;
+  private chatSyncing: Promise<void> | null = null;
+  /** The Studio items that are being saved together: their summary replaces a line for each. */
+  private readonly savingMany = new Set<string>();
   /** A whole-notebook save that is running; aborting it stops the save. */
   private notebookSave: AbortController | null = null;
   private serverUrl = MCP_SERVER_URL;
@@ -151,7 +159,14 @@ export default class ExtendLMPlugin extends Plugin {
 
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
-        if (this.sync.renamed(oldPath, file.path)) void this.saveSettings();
+        let changed = this.sync.renamed(oldPath, file.path);
+        // The chat note that is kept in sync is still that note after it was moved or renamed.
+        const chatNote = this.settings.chatNote;
+        if (chatNote?.path === oldPath) {
+          chatNote.path = file.path;
+          changed = true;
+        }
+        if (changed) void this.saveSettings();
       }),
     );
     this.registerEvent(
@@ -161,6 +176,8 @@ export default class ExtendLMPlugin extends Plugin {
     );
     // Studio items that were started keep being looked at, also after a restart.
     this.registerInterval(window.setInterval(() => void this.checkStudio(true), STUDIO_POLL_MS));
+    // The chat follows Gemini Notebook: the sidebar's conversation and the chat note that was saved last.
+    this.registerInterval(window.setInterval(() => void this.syncChat(), CHAT_SYNC_MS));
     this.app.workspace.onLayoutReady(() => {
       void this.checkStudio(true);
       this.refreshStudioConfig();
@@ -880,10 +897,10 @@ export default class ExtendLMPlugin extends Plugin {
    * The notebook's latest conversation in Gemini Notebook, the one the browser shows, as turns the sidebar
    * can show. A question that names its id continues it.
    */
-  async notebookChat(): Promise<{ notebookId: string; conversationId: string | undefined; turns: SavedTurn[] }> {
+  async notebookChat(keep = MAX_SAVED_TURNS): Promise<{ notebookId: string; conversationId: string | undefined; turns: SavedTurn[] }> {
     const notebook = await this.currentNotebook();
     return this.withAccess(async () => {
-      const chat = await this.api.lastChat(await this.target(notebook), MAX_SAVED_TURNS);
+      const chat = await this.api.lastChat(await this.target(notebook), keep);
       // Source names are only needed when something is cited; that costs reading the source list.
       const cited = chat.turns.some((turn) => turn.citations.length > 0);
       const titles = cited ? new Map((await this.sources()).map((source) => [source.id, source.title])) : new Map<string, string>();
@@ -904,11 +921,20 @@ export default class ExtendLMPlugin extends Plugin {
    * opens it in a new tab and returns its path. The folder is the one remembered for saved chats, else the
    * user is asked; null when they back out.
    */
-  async saveChat(turns: readonly SavedTurn[], name?: string): Promise<string | null> {
+  async saveChat(turns: readonly SavedTurn[], name?: string, conversationId?: string): Promise<string | null> {
     const notebook = await this.currentNotebook();
+    // The entire chat of a conversation that Gemini Notebook knows can be kept in sync; one answer cannot.
+    const entire = name === undefined && conversationId !== undefined;
     let folder = rememberedFolder(this.settings.chatFolder);
     if (folder === null) {
-      const choice = await chooseFolder(this.app, { title: t(name === undefined ? "command_save_chat" : "chat_save_turn_tip"), folder: this.openFolder(), folderDesc: t("chat_save_folder_desc"), rememberDesc: t("chat_save_remember_desc") });
+      const choice = await chooseFolder(this.app, {
+        title: t(name === undefined ? "command_save_chat" : "chat_save_turn_tip"),
+        folder: this.openFolder(),
+        folderDesc: t("chat_save_folder_desc"),
+        rememberDesc: t("chat_save_remember_desc"),
+        // Where the note goes, and next to it how it is kept in sync afterwards.
+        more: entire ? (container) => renderChatSyncRow(container, this) : undefined,
+      });
       if (!choice) return null;
       folder = choice.folder;
       if (choice.remember) {
@@ -920,22 +946,148 @@ export default class ExtendLMPlugin extends Plugin {
     const two = (value: number): string => String(value).padStart(2, "0");
     const date = now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate());
     const title = notebook.title || t("notebook_untitled");
-    const { sent, sentNotes } = this.settings;
-    // A citation whose source came from this vault links back to its file.
-    const linkFor = (citation: SavedTurn["citations"][number]): string | null => {
-      const links = new Set<string>();
-      for (const id of citation.sourceIds ?? []) {
-        const path = linkedPath(sent, notebook.id, id) ?? linkedPath(sentNotes, notebook.id, id);
-        const file = path ? this.app.vault.getFileByPath(path) : null;
-        if (file) links.add(this.app.fileManager.generateMarkdownLink(file, folder ? folder + "/chat.md" : "chat.md").replace(/^!/, ""));
-      }
-      return links.size > 0 ? [...links].join(", ") : null;
-    };
-    const content = chatMarkdown(t("chat_note_intro", { notebook: title, date }), turns, linkFor);
+    const content = chatMarkdown(t("chat_note_intro", { notebook: title, date }), turns, this.chatLinks(notebook.id, folder ? folder + "/chat.md" : "chat.md"));
     const created = await noteFiles(this.app.vault).create(folder, name?.trim() || t("chat_note_name", { notebook: title, date }), content);
+    // Only the chat note that was saved last is kept in sync: this one takes the place of the one before.
+    if (entire && conversationId !== undefined && this.settings.chatSync) {
+      this.settings.chatNote = { path: created.path, notebookId: notebook.id, authUserId: notebook.authUserId, conversationId, turns: turns.length };
+      await this.saveSettings();
+    }
     const file = this.app.vault.getFileByPath(created.path);
     if (file) await this.app.workspace.getLeaf("tab").openFile(file);
     return created.path;
+  }
+
+  /** The vault links of a citation whose source came from this vault, as they are written in a note at `from`. */
+  private chatLinks(notebookId: string, from: string): (citation: SavedTurn["citations"][number]) => string | null {
+    const { sent, sentNotes } = this.settings;
+    return (citation) => {
+      const links = new Set<string>();
+      for (const id of citation.sourceIds ?? []) {
+        const path = linkedPath(sent, notebookId, id) ?? linkedPath(sentNotes, notebookId, id);
+        const file = path ? this.app.vault.getFileByPath(path) : null;
+        if (file) links.add(this.app.fileManager.generateMarkdownLink(file, from).replace(/^!/, ""));
+      }
+      return links.size > 0 ? [...links].join(", ") : null;
+    };
+  }
+
+  // Chat auto sync
+
+  /**
+   * Brings the chat up to date from Gemini Notebook: the conversation the sidebar shows, and the chat note
+   * that was saved last. It runs every 15 minutes and from "Sync now". The timer says nothing, asks nothing,
+   * and gives up quietly while the browser is away. A second call waits for the one that is running.
+   */
+  syncChat(asked = false): Promise<void> {
+    this.chatSyncing ??= this.syncChatNow(asked).finally(() => {
+      this.chatSyncing = null;
+    });
+    return this.chatSyncing;
+  }
+
+  private async syncChatNow(asked: boolean): Promise<void> {
+    if (!asked && !this.settings.chatSync) return;
+    try {
+      if (!this.session.isSignedIn()) {
+        if (asked) throw new McpError("sign_in_required", "Not signed in");
+        return;
+      }
+      const lastChat = (notebook: { id: string; authUserId: string }, keep: number): Promise<NotebookChat> => {
+        const read = async (): Promise<NotebookChat> => this.api.lastChat(await this.target(notebook), keep);
+        // Only a click may lead to a question about more access.
+        return asked ? this.withAccess(read) : read();
+      };
+      let said = false;
+      let added = 0;
+      let read: { notebookId: string; chat: NotebookChat } | null = null;
+      const note = this.settings.chatNote;
+      if (note) {
+        const file = this.app.vault.getFileByPath(note.path);
+        if (!file) {
+          // The note was deleted: there is nothing to keep in sync, and it is not made again.
+          delete this.settings.chatNote;
+          await this.saveSettings();
+          if (asked) new Notice(t("chat_sync_gone", { path: note.path }), SUMMARY_NOTICE_MS);
+          said = true;
+        } else {
+          const notebook = { id: note.notebookId, authUserId: note.authUserId };
+          const chat = await lastChat(notebook, CHAT_TURNS);
+          read = { notebookId: note.notebookId, chat };
+          if (chat.conversationId !== note.conversationId) {
+            // A new chat was started in Gemini Notebook: the note keeps the conversation it was saved from.
+            if (asked) new Notice(t("chat_sync_other"), SUMMARY_NOTICE_MS);
+            said = true;
+          } else {
+            added = await this.addToChatNote(note, file, chat.turns);
+          }
+        }
+      }
+      // The sidebar: the same conversation, when it went on in the browser.
+      const shown = this.settings.notebook;
+      const views = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE).flatMap((leaf) => (leaf.view instanceof ChatView ? [leaf.view] : []));
+      const following = shown ? views.filter((view) => view.followsConversation(shown.id)) : [];
+      if (shown && following.length > 0) {
+        const chat = read?.notebookId === shown.id ? read.chat : await lastChat(shown, MAX_SAVED_TURNS);
+        const newest = chat.turns.slice(-MAX_SAVED_TURNS);
+        if (following.some((view) => view.goesOnAfter(chat.conversationId, newest))) {
+          const turns = await this.chatTurns(shown, newest);
+          for (const view of following) await view.follow({ notebookId: shown.id, conversationId: chat.conversationId, turns });
+        }
+      }
+      if (asked && !said) new Notice(added > 0 && note ? tCount("chat_synced", added, { path: note.path }) : t("chat_sync_same"), SUMMARY_NOTICE_MS);
+    } catch (error) {
+      if (asked) this.report(error);
+      else this.noteProblem(error);
+    }
+  }
+
+  /** Turns as the sidebar and a chat note hold them, with the names of the cited sources. */
+  private async chatTurns(notebook: { id: string; authUserId: string }, turns: readonly ChatTurn[]): Promise<SavedTurn[]> {
+    let titles = new Map<string, string>();
+    // Source names are only needed when something is cited; that costs reading the source list.
+    if (turns.some((turn) => turn.citations.length > 0)) {
+      const cached = this.sourcesCache;
+      const sources = cached && cached.notebookId === notebook.id && Date.now() - cached.at < SOURCES_CACHE_MS ? cached.sources : await this.api.sources(await this.target(notebook));
+      titles = new Map(sources.map((source) => [source.id, source.title]));
+    }
+    return turns.map((turn) => toSavedTurn(turn.question, turn, titles, (id) => citationId(this.settings.sent, notebook.id, id)));
+  }
+
+  /** The editor that has the note open for editing: what is typed there may not be on disk yet. */
+  private editorOf(file: TFile): Editor | null {
+    const editors: Editor[] = [];
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf.view instanceof MarkdownView && leaf.view.file?.path === file.path && leaf.view.getMode() === "source") editors.push(leaf.view.editor);
+    });
+    return editors[0] ?? null;
+  }
+
+  /**
+   * Adds the turns the chat note does not have yet to its end, and returns how many. Nothing else in the note
+   * is touched, so what the user wrote into it stays.
+   */
+  private async addToChatNote(note: SyncedChatNote, file: TFile, turns: readonly ChatTurn[]): Promise<number> {
+    const notebook = { id: note.notebookId, authUserId: note.authUserId };
+    const editor = this.editorOf(file);
+    const text = editor ? editor.getValue() : await this.app.vault.read(file);
+    const plain = turns.map((turn) => toSavedTurn(turn.question, turn, new Map<string, string>(), (id) => id));
+    const missing = turnsToAdd(text, plain, note.turns).length;
+    if (missing > 0) {
+      const added = await this.chatTurns(notebook, turns.slice(turns.length - missing));
+      const blocks = added.map((turn) => chatTurnMarkdown(turn, this.chatLinks(note.notebookId, file.path)));
+      if (editor) {
+        const last = editor.lastLine();
+        editor.replaceRange(addedText(editor.getValue(), blocks), { line: last, ch: editor.getLine(last).length });
+      } else {
+        await this.app.vault.append(file, addedText(text, blocks));
+      }
+    }
+    if (note.turns !== turns.length) {
+      note.turns = turns.length;
+      await this.saveSettings();
+    }
+    return missing;
   }
 
   // Studio
@@ -1033,7 +1185,7 @@ export default class ExtendLMPlugin extends Plugin {
    * Saves several of the notebook's sources into a vault folder, each as a note with the source's text. A
    * source that the folder already holds is left as it is; what came from this vault is not offered.
    */
-  async importSources(): Promise<void> {
+  async importSources(view?: { type: string; order: string }): Promise<void> {
     if (this.notesBusy) {
       new Notice(t("notes_busy"));
       return;
@@ -1049,11 +1201,16 @@ export default class ExtendLMPlugin extends Plugin {
         new Notice(t("sources_import_none"));
         return;
       }
-      const choice = await chooseImports(this.app, name, sources, rememberedFolder(this.settings.sourceFolder) ?? this.openFolder(), {
+      const items = sources.map((source) => ({ id: source.id, title: source.title, type: sourceTypeKey(source), date: source.createdAt }));
+      const choice = await chooseImports(this.app, name, items, rememberedFolder(this.settings.sourceFolder) ?? this.openFolder(), {
         title: label,
         desc: t("sources_import_desc", { notebook: name }),
         choose: t("sources_import_choose"),
         selected: (count) => t("sources_import_selected", { count }),
+        // The dialog can be narrowed to one type of source and sorted, like the list it was opened from.
+        typeLabel: sourceTypeLabel,
+        typeTip: t("sources_filter_tip"),
+        view,
       });
       if (!choice) return;
       // A source is known in the folder by the id in its note's properties.
@@ -1342,18 +1499,99 @@ export default class ExtendLMPlugin extends Plugin {
         )?.folder ?? null)
       : await this.itemFolder(artifact.id, t("studio_save"));
     if (folder === null) return null;
+    return this.saveArtifactTo(notebook, artifact, folder, true);
+  }
+
+  /** Exports one finished item into a vault folder; "announce" says so when nothing else does. */
+  private async saveArtifactTo(notebook: SavedNotebook, artifact: Artifact, folder: string, announce: boolean): Promise<string> {
     this.setActivity(t("studio_saving", { title: artifact.title }));
     try {
       const path = await this.withAccess(async () => this.tracker.save(await this.target(notebook), artifact, folder));
       // An item that was made elsewhere is remembered too, so it can be opened from the list later.
       if (!this.tracker.jobFor(artifact.id)) {
-        this.settings.jobs.push({ artifactId: artifact.id, notebookId: notebook.id, authUserId: notebook.authUserId, kind: artifact.kind, title: artifact.title, folder, status: "saved", path, startedAt: Date.now() });
-        await this.saveSettings();
-        new Notice(t("studio_saved", { title: artifact.title, path }));
+        await this.tracker.remember({ artifactId: artifact.id, notebookId: notebook.id, authUserId: notebook.authUserId, kind: artifact.kind, title: artifact.title, folder, status: "saved", path, startedAt: Date.now() });
+        if (announce) new Notice(t("studio_saved", { title: artifact.title, path }));
       }
       return path;
     } finally {
       this.setActivity(null);
+    }
+  }
+
+  /**
+   * Saves several finished Studio items into one vault folder: the user ticks them in a dialog and names the
+   * folder. An item that is in the vault already can be ticked too, for another copy; its row says so.
+   */
+  async saveArtifacts(artifacts: readonly Artifact[], view?: { type: string; order: string }): Promise<void> {
+    if (this.studioSaveBusy) {
+      new Notice(t("studio_save_many_busy"));
+      return;
+    }
+    const ready = artifacts.filter((artifact) => artifact.lifecycle === "ready" && STUDIO_SAVE_FORMATS[artifact.kind] !== undefined);
+    if (ready.length === 0) {
+      new Notice(t("studio_save_many_none"));
+      return;
+    }
+    this.studioSaveBusy = true;
+    const label = t("studio_save_many_title");
+    let progress: Notice | null = null;
+    try {
+      const notebook = await this.currentNotebook();
+      const name = notebookLabel(notebook, t("notebook_untitled"));
+      const inVault = (artifact: Artifact): boolean => {
+        const path = this.tracker.jobFor(artifact.id)?.path;
+        return path !== undefined && this.app.vault.getFileByPath(path) !== null;
+      };
+      const items = ready.map((artifact) => ({
+        id: artifact.id,
+        title: artifact.title || kindLabel(artifact.kind),
+        detail: kindLabel(artifact.kind) + (inVault(artifact) ? " · " + t("studio_in_vault") : ""),
+        type: kindKey(artifact.kind),
+        date: artifact.createdAt,
+      }));
+      const choice = await chooseImports(this.app, name, items, this.studioFolder(), {
+        title: label,
+        desc: t("studio_save_many_desc", { notebook: name }),
+        choose: t("studio_save_many_choose"),
+        selected: (count) => t("studio_save_many_selected", { count }),
+        button: t("common_save"),
+        // The dialog can be narrowed to one type and sorted, like the list it was opened from.
+        typeLabel: kindLabel,
+        typeTip: t("studio_filter_tip"),
+        view,
+      });
+      if (!choice) return;
+      const folder = choice.folder ? normalizePath(choice.folder) : "";
+      const byId = new Map(ready.map((artifact) => [artifact.id, artifact]));
+      progress = new Notice(label + "…", 0);
+      let saved = 0;
+      let failed = 0;
+      for (const id of choice.ids) {
+        const artifact = byId.get(id);
+        if (!artifact) continue;
+        progress.setMessage(label + " · " + (saved + failed + 1) + "/" + choice.ids.length);
+        // One line at the end says what was saved, instead of one for every item.
+        this.savingMany.add(id);
+        try {
+          await this.saveArtifactTo(notebook, artifact, folder, false);
+          saved++;
+        } catch (error) {
+          if (this.stopsEverything(error)) throw error;
+          failed++;
+        } finally {
+          this.savingMany.delete(id);
+          // The item's row offers "Open" from now on; the list itself did not change.
+          this.refreshViews();
+        }
+      }
+      const lines = [tCount("studio_saved_many", saved, { folder: folder || t("studio_vault_root") })];
+      if (failed > 0) lines.push(tCount("notebook_save_failed", failed));
+      new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
+    } catch (error) {
+      this.report(error);
+    } finally {
+      this.studioSaveBusy = false;
+      progress?.hide();
     }
   }
 
@@ -1379,7 +1617,7 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   private studioJobChanged(job: StudioJob): void {
-    if (job.status === "saved" && job.path) new Notice(t("studio_saved", { title: job.title, path: job.path }), SUMMARY_NOTICE_MS);
+    if (job.status === "saved" && job.path && !this.savingMany.has(job.artifactId)) new Notice(t("studio_saved", { title: job.title, path: job.path }), SUMMARY_NOTICE_MS);
     if (job.status === "failed") new Notice(t("studio_failed", { title: job.title, reason: explainCode(job.error ?? "unknown") }), SUMMARY_NOTICE_MS);
     this.refreshViews("studio");
   }

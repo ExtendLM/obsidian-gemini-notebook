@@ -35,6 +35,10 @@ export interface NotebookSource {
   ready: boolean;
   /** Gemini Notebook could not process it; it stays in the list but is never ready. */
   failed: boolean;
+  /** What it was added as, in Gemini Notebook's words: PDF, URL, YOUTUBE, TEXT, DRIVE_DOC…; "" when it says nothing. */
+  type: string;
+  /** When it was added, in milliseconds. Gemini Notebook rarely says this for a source. */
+  createdAt?: number;
 }
 
 /**
@@ -99,6 +103,8 @@ export interface Artifact {
   title: string;
   kind: string;
   lifecycle: ArtifactLifecycle;
+  /** When it was made, in milliseconds. */
+  createdAt?: number;
 }
 
 export interface GenerateRequest {
@@ -232,7 +238,15 @@ export class ExtendLMApi {
   /** The notebook's source list, in Gemini Notebook's order. */
   async sources(target: NotebookTarget): Promise<NotebookSource[]> {
     const items = await this.pages("list_notebook_sources", this.targetArguments(target));
-    return items.map((item) => ({ id: text(item.id), title: text(item.title), kind: item.item_kind === "note" ? "note" : "source", ready: item.source_status === "ready", failed: item.source_status === "failed" }));
+    return items.map((item) => ({
+      id: text(item.id),
+      title: text(item.title),
+      kind: item.item_kind === "note" ? "note" : "source",
+      ready: item.source_status === "ready",
+      failed: item.source_status === "failed",
+      type: text(item.type) || text(item.source_type),
+      createdAt: typeof item.created_at_unix_ms === "number" && item.created_at_unix_ms > 0 ? item.created_at_unix_ms : undefined,
+    }));
   }
 
   /** A source's full text, as Markdown where Gemini Notebook has its structure. Never a partial text. */
@@ -400,6 +414,7 @@ export class ExtendLMApi {
       // The list calls these overviews. Studio and the export tool use the shorter names.
       kind: item.kind === "audio_overview" ? "audio" : item.kind === "video_overview" ? "video" : text(item.kind),
       lifecycle: (LIFECYCLES.includes(text(item.lifecycle)) ? text(item.lifecycle) : "unknown") as ArtifactLifecycle,
+      createdAt: typeof item.created_at_seconds === "number" && item.created_at_seconds > 0 ? item.created_at_seconds * 1000 + (typeof item.created_at_nanos === "number" ? Math.floor(item.created_at_nanos / 1e6) : 0) : undefined,
     }));
   }
 

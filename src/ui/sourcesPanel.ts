@@ -1,15 +1,22 @@
 // The sidebar's Sources tab: what is in the notebook, with a switch per source. Sources that are switched off
-// are left out of questions and Studio items. The list is read when the tab is first shown.
+// are left out of questions and Studio items. The list can be searched, narrowed to one type of source and
+// sorted. It is read when the tab is first shown.
 
 import { setIcon } from "obsidian";
 
 import { t } from "../i18n";
 import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
+import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } from "../listView";
 import type { NotebookSource } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
 import { pickVaultFile } from "./fileSuggest";
+import { keepTyping, renderSearch, renderTypeAndOrder } from "./listControls";
 import { SourceModal } from "./sourceModal";
+import { sourceTypeKey, sourceTypeLabel } from "./sourceTypes";
+
+/** A source as a list sees it. */
+export const listedSource = (source: NotebookSource): Listed => ({ title: source.title, type: sourceTypeKey(source), date: source.createdAt });
 
 export class SourcesPanel {
   private active = false;
@@ -19,6 +26,10 @@ export class SourcesPanel {
   private loading = false;
   private problem: unknown = null;
   private notebookId: string | undefined;
+  /** What the list shows of the sources: the searched words, the one type, the order. */
+  private readonly view: ListView = { query: "", type: "", order: "original" };
+  private searchEl: HTMLInputElement | null = null;
+  private bodyEl: HTMLElement | null = null;
 
   constructor(
     private readonly el: HTMLElement,
@@ -47,6 +58,8 @@ export class SourcesPanel {
       this.notebookId = id;
       this.sources = null;
       this.problem = null;
+      this.view.query = "";
+      this.view.type = "";
       reload = true;
     }
     if (reload && !this.active) this.stale = true;
@@ -66,9 +79,6 @@ export class SourcesPanel {
     labelled("paperclip", t("sources_add_file"), t("sources_pick_file"), () => {
       void pickVaultFile(this.plugin.app, t("sources_pick_file"), isSendable).then((file) => (file ? this.plugin.sendFiles([file], "source") : undefined));
     });
-    const importSources = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("sources_import") } });
-    setIcon(importSources, "book-down");
-    importSources.addEventListener("click", () => void this.plugin.importSources());
     for (const action of ["import", "sync"] as const) {
       const label = t(action === "import" ? "notes_import" : "notes_sync");
       const button = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
@@ -129,6 +139,9 @@ export class SourcesPanel {
 
   private render(): void {
     const el = this.el;
+    const typedIn = this.searchEl;
+    this.searchEl = null;
+    this.bodyEl = null;
     el.empty();
     el.toggleClass("is-hidden", !this.active);
     if (!this.active) return;
@@ -148,7 +161,52 @@ export class SourcesPanel {
       body.createDiv({ cls: "extendlm-muted", text: t("sources_empty") });
       return;
     }
-    for (const source of this.sources) {
+    // The list can be searched, narrowed to one type of source and sorted. Gemini Notebook rarely says when a
+    // source was added, so the orders by date are offered only when it does.
+    const sources = this.sources;
+    const view = this.view;
+    const types = typeCounts(sources, listedSource);
+    if (!types.has(view.type)) view.type = "";
+    const orders = ordersFor(sources.map(listedSource));
+    view.order = orderIn(this.plugin.settings.sourceOrder, orders);
+    const controls = el.createDiv({ cls: "extendlm-list-controls" });
+    this.searchEl = renderSearch(controls.createDiv({ cls: "extendlm-list-search" }), view, () => this.renderRows());
+    keepTyping(typedIn, this.searchEl);
+    const row = controls.createDiv({ cls: "extendlm-list-row extendlm-list-actions" });
+    renderTypeAndOrder(row, {
+      view,
+      total: sources.length,
+      types,
+      typeLabel: sourceTypeLabel,
+      typeTip: t("sources_filter_tip"),
+      orders,
+      changed: (what) => {
+        if (what === "order") {
+          this.plugin.settings.sourceOrder = view.order;
+          void this.plugin.saveSettings();
+        }
+        this.renderRows();
+      },
+    });
+    // Several sources at once: a dialog lists them, to tick and save into one folder as notes. It starts
+    // with the type and the order of this list.
+    const several = row.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("sources_import") } });
+    setIcon(several.createSpan({ cls: "extendlm-button-icon" }), "download");
+    several.createSpan({ text: t("save_many_button") });
+    several.addEventListener("click", () => void this.plugin.importSources({ type: view.type, order: view.order }));
+    el.insertBefore(controls, body);
+    this.bodyEl = body;
+    this.renderRows();
+  }
+
+  /** The rows of the list, as searched, narrowed and sorted now. */
+  private renderRows(): void {
+    const body = this.bodyEl;
+    if (!body || !this.sources) return;
+    body.empty();
+    const shown = listed(this.sources, listedSource, this.view);
+    if (shown.length === 0) body.createDiv({ cls: "extendlm-muted", text: t("list_no_match") });
+    for (const source of shown) {
       // Gemini Notebook lists notes here too, but answers and Studio items never use a note: it gets no switch.
       const isNote = source.kind === "note";
       const row = body.createEl(isNote ? "div" : "label", { cls: "extendlm-source" });

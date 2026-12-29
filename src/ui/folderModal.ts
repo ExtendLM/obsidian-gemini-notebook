@@ -20,6 +20,8 @@ interface FolderPrompt {
   folderDesc: string;
   /** What remembering the folder does; without it the dialog has no such switch (a one-off choice). */
   rememberDesc?: string;
+  /** Rows of the caller's own, above the buttons. */
+  more?: (container: HTMLElement) => void;
 }
 
 class FolderModal extends Modal {
@@ -53,6 +55,7 @@ class FolderModal extends Modal {
         .setDesc(rememberDesc)
         .addToggle((toggle) => toggle.setValue(this.remember).onChange((value) => (this.remember = value)));
     }
+    this.prompt.more?.(this.contentEl);
     new Setting(this.contentEl)
       .addButton((button) =>
         button

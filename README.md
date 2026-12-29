@@ -50,16 +50,21 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   five minutes; the arrows next to the box read it now, for a notebook you made or renamed in the browser. A
   notebook you select shows its latest conversation from Gemini Notebook right away. Making a notebook keeps
   its dialog open, with a spinner, until Gemini Notebook has made it, and then tells you so.
-- **See and switch sources.** The Sources tab lists what is in the notebook. Each row has three icons: the eye
-  shows the text Gemini Notebook holds for it, the disk saves that text into the vault as a note (it asks for
-  the folder, with **Remember this folder**), and the arrow downloads it as a Markdown file to your computer.
-  A source you sent from this vault opens its own file instead. The book icon above the list (**Import
-  sources as notes**) saves several sources at once into a folder you choose. A source you switch off is left
-  out of your questions and of the Studio items you generate. The **Sources** link above the question field,
-  in the Studio tab and in the Generate dialog opens the same choice as a dialog, and says how many are in use.
+- **See and switch sources.** The Sources tab lists what is in the notebook. Above the list you can search by title,
+  show one type of source (PDF, web page, YouTube, note and so on) and sort by title; Gemini Notebook does not say
+  when a source was added, so there is no order by date. Each row has three icons: the eye shows the text Gemini
+  Notebook holds for it, the disk saves that text into the vault as a note (it asks for the folder, with **Remember
+  this folder**), and the arrow downloads it as a Markdown file to your computer. A source you sent from this vault
+  opens its own file instead. **Save several…** above the list opens a dialog where you tick sources and save them
+  all into one folder, each as a note. A source you switch off is left out of your questions and of the Studio items
+  you generate. The **Sources** link above the question field, in the Studio tab and in the Generate dialog opens
+  the same choice as a dialog, and says how many are in use.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your note,
-  with its question above it, or copy it. Inserting an answer the note already has asks first. Gemini Notebook
-  answers in the language of your question.
+  with its question above it, or copy it. Inserting an answer the note already has asks first. Above the question
+  field, **Insert entire chat** puts the whole conversation into the note and **Save entire chat** saves it as a
+  note of its own. The sidebar keeps the newest 30 questions of a conversation; for a longer one the two buttons
+  read the earlier ones from Gemini Notebook first, with a spinner on the button. Gemini Notebook answers in the
+  language of your question.
   - Click a citation number or its name to see the text the answer cites. Only that text is shown: no note or
     file is opened, and for a source that came from this vault the dialog says where it is. Inserting an
     answer includes Obsidian links for matching citations.
@@ -77,6 +82,13 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     at the folder of the note you have open, or at "Gemini Notebook" when no note is open. A folder name
     that does not exist yet is created. Switch on **Remember this folder** and later chats are saved there
     without asking. You can change or clear that folder under **Folder for saved chats** in the settings.
+  - **Auto sync.** The entire chat you saved last is kept in sync: every 15 minutes the questions and answers that
+    are new in Gemini Notebook are added to the end of that note, and what you wrote into the note stays. Only that
+    one note is kept in sync; saving the chat again moves auto sync to the new note. The same run brings the chat in
+    the sidebar up to date when the conversation went on in the browser. The dialog that asks where the chat goes
+    says which note is in sync and has **Sync now**; the plugin's settings have the same button and a switch to turn
+    auto sync off. A new chat in Gemini Notebook is another conversation and is not added, and a note you delete is
+    not made again.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
   video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini
@@ -86,10 +98,12 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
     new board and keeps your edits to previous copies.
-  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or
-    delete it from the notebook. The list can be narrowed to one type of item. While an item is being saved,
-    its row shows a spinner and its buttons wait. Opening a file that is already open goes to its tab. A
-    saved item can be saved once more into another folder.
+  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or delete
+    it from the notebook. The list can be searched by title, narrowed to one type of item and sorted: newest, oldest
+    or A–Z. **Save several…** opens a dialog where you tick finished items and save them all into one folder; it
+    says which ones the vault already has, and has the same lists of types and orders. While an item is being saved,
+    its row shows a spinner and its buttons wait. Opening a file that is already open goes to its tab. A saved item
+    can be saved once more into another folder.
   - An item you made in the browser has no folder yet, so saving it asks for one, starting at the folder of
     the note you have open. Switch on **Remember this folder** and later Studio files go there without
     asking; it is the **Folder for Studio files** in the settings, which also starts the dialog for a new

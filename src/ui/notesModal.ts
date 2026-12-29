@@ -2,13 +2,25 @@ import { Modal, Notice, Setting, type App } from "obsidian";
 
 import { t } from "../i18n";
 import type { NoteChange, SyncDirection } from "../linkedNotes";
-import type { NotebookNote } from "../mcp/api";
+import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListOrder, type ListView } from "../listView";
 import { validFolder } from "../obsidian/noteFiles";
 import { FolderSuggest } from "./fileSuggest";
+import { renderTypeAndOrder } from "./listControls";
 
 interface ImportChoice {
   ids: string[];
   folder: string;
+}
+
+/** One row of the dialog. */
+export interface ImportItem {
+  id: string;
+  title: string;
+  /** A quieter note after the title, such as what kind of item it is. */
+  detail?: string;
+  /** What the list can be narrowed to, and when the item was made, for a dialog that offers types and orders. */
+  type?: string;
+  date?: number;
 }
 
 export interface SyncChoice {
@@ -24,13 +36,20 @@ export interface ImportWords {
   choose: string;
   /** The line that counts the selection; {count} is filled in. */
   selected: (count: number) => string;
+  /** The button that goes ahead; "Import" without it. */
+  button?: string;
+  /** With this the dialog has a list of types and a list of orders; it names a type. */
+  typeLabel?: (type: string) => string;
+  typeTip?: string;
+  /** The type and the order the dialog starts with: the ones of the list it was opened from. */
+  view?: { type: string; order: string };
 }
 
 class ImportModal extends Modal {
   constructor(
     app: App,
     private notebook: string,
-    private notes: Pick<NotebookNote, "id" | "title">[],
+    private notes: ImportItem[],
     private folder: string,
     private finish: (choice: ImportChoice | null) => void,
     private words: ImportWords = { title: t("notes_import"), desc: t("notes_import_desc", { notebook }), choose: t("notes_choose"), selected: (count) => t("notes_selected", { count }) },
@@ -48,11 +67,19 @@ class ImportModal extends Modal {
     });
     const selected = new Set<string>();
     const filter = el.createEl("input", { type: "search", cls: "extendlm-prompt-input", placeholder: t("notes_filter") });
+    // The rows as a list sees them. Without types and orders the dialog shows them as they came, by title only.
+    const read = (note: ImportItem): Listed => ({ title: note.title, type: note.type ?? "", date: note.date });
+    const typeLabel = this.words.typeLabel;
+    const orders: ListOrder[] = typeLabel ? ordersFor(this.notes.map(read)) : ["original"];
+    const types = typeCounts(this.notes, read);
+    const start = this.words.view;
+    const view: ListView = { query: "", type: start && types.has(start.type) ? start.type : "", order: orderIn(start?.order, orders) };
+    const viewRow = typeLabel ? el.createDiv({ cls: "extendlm-list-row extendlm-import-view" }) : null;
     const controls = new Setting(el);
     const list = el.createDiv({ cls: "extendlm-note-list" });
     const footer = new Setting(el);
     const update = (): void => { footer.setName(this.words.selected(selected.size)); };
-    const visible = () => this.notes.filter((note) => note.title.toLowerCase().includes(filter.value.trim().toLowerCase()));
+    const visible = (): ImportItem[] => listed(this.notes, read, { ...view, query: filter.value });
     const render = (): void => {
       list.empty();
       for (const note of visible()) {
@@ -64,7 +91,8 @@ class ImportModal extends Modal {
           else selected.delete(note.id);
           update();
         });
-        row.createSpan({ text: note.title || t("notebook_untitled") });
+        row.createSpan({ cls: "extendlm-import-title", text: note.title || t("notebook_untitled") });
+        if (note.detail) row.createSpan({ cls: "extendlm-muted extendlm-import-detail", text: note.detail });
       }
       update();
     };
@@ -76,9 +104,10 @@ class ImportModal extends Modal {
       render();
     }));
     filter.addEventListener("input", render);
+    if (viewRow && typeLabel) renderTypeAndOrder(viewRow, { view, total: this.notes.length, types, typeLabel, typeTip: this.words.typeTip ?? t("studio_filter_tip"), orders, changed: render });
     render();
     footer.addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()))
-      .addButton((button) => button.setButtonText(t("notes_import_button")).setCta().onClick(() => {
+      .addButton((button) => button.setButtonText(this.words.button ?? t("notes_import_button")).setCta().onClick(() => {
         if (!selected.size) return new Notice(this.words.choose);
         if (!validFolder(this.folder)) return new Notice(t("notes_bad_folder"));
         this.finish({ ids: [...selected], folder: this.folder });
@@ -145,7 +174,7 @@ class SyncModal extends Modal {
   }
 }
 
-export const chooseImports = (app: App, notebook: string, notes: Pick<NotebookNote, "id" | "title">[], folder: string, words?: ImportWords): Promise<ImportChoice | null> =>
+export const chooseImports = (app: App, notebook: string, notes: ImportItem[], folder: string, words?: ImportWords): Promise<ImportChoice | null> =>
   new Promise((resolve) => new ImportModal(app, notebook, notes, folder, resolve, words).open());
 
 export const chooseSync = (app: App, notebook: string, changes: NoteChange[]): Promise<SyncChoice[]> =>

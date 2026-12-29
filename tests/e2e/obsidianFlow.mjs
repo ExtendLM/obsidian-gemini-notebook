@@ -94,6 +94,17 @@ const inObsidian = async (body) => {
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || JSON.stringify(result.exceptionDetails));
   return JSON.parse(result.result.value);
 };
+/** A click with the mouse at a point of Obsidian's window: it arrives the way a user's click does. */
+const mouseClick = async (x, y) => {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    const params = { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1 };
+    await new Promise((resolve) => {
+      const id = nextId++;
+      waiting.set(id, resolve);
+      socket.send(JSON.stringify({ id, method: "Input.dispatchMouseEvent", params }));
+    });
+  }
+};
 const journal = () => server.state.notebooks["0"][1].sources;
 const step = (name) => console.log("ok  " + name);
 
@@ -145,9 +156,12 @@ try {
     notebooks.find((item) => item.innerText.includes("Journal")).click();
     const saved = await wait(() => plugin.settings.notebook);
     await wait(() => !view.querySelector(".extendlm-select-notebook"));
-    return { accountNames, accountInUse, notebookNames, saved, before, after: { button: !!view.querySelector(".extendlm-select-notebook"), footer: view.querySelector(".extendlm-footer").isShown(), empty: view.querySelector(".extendlm-empty-title")?.innerText } };
+    const chatButtons = view.querySelectorAll(".extendlm-chat-actions button").length;
+    return { chatButtons, accountNames, accountInUse, notebookNames, saved, before, after: { button: !!view.querySelector(".extendlm-select-notebook"), footer: view.querySelector(".extendlm-footer").isShown(), empty: view.querySelector(".extendlm-empty-title")?.innerText } };
   `);
   assert.deepEqual(chosen.before, { button: "Select notebook", footer: false });
+  // An empty chat offers nothing to insert or save.
+  assert.equal(chosen.chatButtons, 0);
   assert.deepEqual(chosen.after, { button: false, footer: true, empty: "Ask your notebook" });
   assert.deepEqual(chosen.accountNames, ["first@example.com", "Google account 2"]);
   // The browser has account 0 selected, and "0" is a valid account.
@@ -198,6 +212,31 @@ try {
   server.state.notebooks["0"].find((notebook) => notebook.id === "nb-journal").title = "Journal";
   assert.equal((await inObsidian(pressReload)).label, "Journal");
   step("the notebook selector opens again without reading the notebooks again; its button reads them now");
+
+  // A click with the mouse on a notebook in the selector selects that notebook and closes the selector.
+  const clickNotebook = async (name) => {
+    const at = await inObsidian(`
+      const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+      view.querySelector(".extendlm-notebook-button").click();
+      const item = await wait(() => q(".prompt .suggestion-item").find((el) => el.innerText.includes(${JSON.stringify(name)})));
+      await sleep(300);
+      const box = item.getBoundingClientRect();
+      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2), open: q(".prompt").length };
+    `);
+    await mouseClick(at.x, at.y);
+    return inObsidian(`
+      const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+      const closed = await wait(() => q(".prompt").length === 0, 5000);
+      await wait(() => view.querySelector(".extendlm-notebook-label").innerText.includes(${JSON.stringify(name)}), 5000);
+      const state = { closed: !!closed, label: view.querySelector(".extendlm-notebook-label").innerText, saved: plugin.settings.notebook.title };
+      for (const bg of q(".modal-container .modal-bg")) bg.click();
+      return state;
+    `);
+  };
+  const clickedOther = await clickNotebook("Research");
+  const clickedBack = await clickNotebook("Journal");
+  assert.deepEqual([clickedOther.closed, clickedOther.saved, clickedBack.closed, clickedBack.saved], [true, "Research", true, "Journal"], "a click on a notebook did not select it and close the selector: " + JSON.stringify([clickedOther, clickedBack]));
+  step("a mouse click on a notebook in the selector selects it and closes the selector");
 
   // The account at the top of the sidebar: switching it switches the sidebar, each account keeps its notebook,
   // and a notebook that was just selected shows its latest conversation from Gemini Notebook.
@@ -482,6 +521,7 @@ try {
 
   // "Insert into note" puts the question above its answer, as a callout. A note that already has the answer
   // is asked about first; cancelling leaves the note as it is.
+  const chatReadsBeforeInsert = server.state.calls.get_last_notebook_chat || 0;
   const inserting = await inObsidian(`
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     const turn = plugin.savedChat(plugin.settings.notebook.id).turns[0];
@@ -514,15 +554,59 @@ try {
     button(modal, "Insert again").click();
     await wait(() => count() === 2, 10000);
     const afterConfirm = count();
+    // The tab shows another note before its file goes: a tab whose file is deleted moves by itself, later.
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
     await app.vault.delete(target);
-    return { label, question: turn.question, answer: turn.answer.trim(), first, asked, afterCancel, afterConfirm };
+
+    // The whole conversation: the two buttons above the question field. "Insert entire chat" puts every
+    // question with its answer into the note, in order, and asks before doing so a second time.
+    const turns = plugin.savedChat(plugin.settings.notebook.id).turns;
+    const row = view.querySelector(".extendlm-chat-actions");
+    const whole = { buttons: [...row.querySelectorAll("button")].map((item) => item.innerText.trim()), aboveInput: !!(row.compareDocumentPosition(view.querySelector(".extendlm-input")) & Node.DOCUMENT_POSITION_FOLLOWING), turns: turns.length };
+    const all = await app.vault.create("Insert chat.md", "");
+    await app.workspace.getLeaf(false).openFile(all);
+    await sleep(400);
+    const allEditor = app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view.editor;
+    const callouts = () => allEditor.getValue().split("> [!question]").length - 1;
+    const rowButton = (text) => [...row.querySelectorAll("button")].find((item) => item.innerText.trim() === text);
+    clearNotices();
+    rowButton("Insert entire chat").click();
+    await wait(() => callouts() === turns.length, 10000);
+    whole.inserted = { callouts: callouts(), inOrder: turns.every((item, index) => index === 0 || allEditor.getValue().indexOf(item.answer.trim()) > allEditor.getValue().indexOf(turns[index - 1].answer.trim())), startsWith: allEditor.getValue().startsWith("> [!question]\\n> " + turns[0].question), asked: q(".modal").length };
+    rowButton("Insert entire chat").click();
+    modal = await dialog();
+    whole.again = modal.querySelector("p").innerText;
+    button(modal, "Cancel").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    await sleep(300);
+    whole.afterCancel = callouts();
+    // "Save entire chat" is the saving of the conversation as a note: it asks where the note goes.
+    rowButton("Save entire chat").click();
+    const saving = await wait(() => q(".modal").find((item) => item.querySelector(".modal-title")), 10000);
+    whole.saveDialog = saving ? saving.querySelector(".modal-title").innerText : null;
+    for (const bg of q(".modal-container .modal-bg")) bg.click();
+    await wait(() => q(".modal").length === 0, 10000);
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    await app.vault.delete(all);
+    return { label, question: turn.question, answer: turn.answer.trim(), first, asked, afterCancel, afterConfirm, whole };
   `);
   assert.equal(inserting.label, "Insert into note");
   assert.ok(inserting.first.text.startsWith("Before.\n\n> [!question]\n> " + inserting.question + "\n\n" + inserting.answer + "\n\n[1] [["), "the note has no question above the answer: " + inserting.first.text.slice(0, 200));
   assert.deepEqual([inserting.first.notice, inserting.first.asked], ["Inserted into “Insert target”.", 0]);
   assert.deepEqual(inserting.asked, { text: "“Insert target” already has this answer. Insert it once more?", buttons: ["Insert again", "Cancel"] });
   assert.deepEqual([inserting.afterCancel, inserting.afterConfirm], [1, 2]);
-  step("insert an answer into a note with its question; a second time asks first");
+  assert.deepEqual(inserting.whole, {
+    buttons: ["Insert entire chat", "Save entire chat"],
+    aboveInput: true,
+    turns: 2,
+    inserted: { callouts: 2, inOrder: true, startsWith: true, asked: 0 },
+    again: "“Insert chat” already has answers of this chat. Insert the whole chat anyway?",
+    afterCancel: 2,
+    saveDialog: "Save chat as a note",
+  });
+  // A short conversation is all in the sidebar: nothing is read for its entire chat.
+  assert.equal((server.state.calls.get_last_notebook_chat || 0) - chatReadsBeforeInsert, 0);
+  step("insert an answer or the entire chat into a note with the questions; a second time asks first");
 
   // A citation shows the text it stands for, and says where its source is in the vault. Only that: the source
   // is not read, and no note is opened, so the file that is open stays open.
@@ -831,7 +915,7 @@ try {
     // The list narrowed to one kind of item, and back; the buttons above it are labelled.
     const titles = () => [...view.querySelectorAll(".extendlm-artifact-title")].map((el) => el.innerText);
     const choose = async (value) => { const select = view.querySelector(".extendlm-studio-filter select"); select.value = value; select.dispatchEvent(new Event("change")); await sleep(300); };
-    const filtering = { labels: [...view.querySelectorAll(".extendlm-pane:not(.is-hidden) .extendlm-section-label")].map((el) => el.innerText), options: [...view.querySelectorAll(".extendlm-studio-filter option")].map((el) => el.innerText), all: titles().length };
+    const filtering = { labels: [...view.querySelectorAll(".extendlm-pane:not(.is-hidden) .extendlm-section-label")].map((el) => el.innerText), options: [...view.querySelectorAll(".extendlm-studio-filter .extendlm-list-type option")].map((el) => el.innerText), all: titles().length };
     await choose("report");
     filtering.reports = titles();
     await choose("mind_map");
@@ -904,6 +988,134 @@ try {
   assert.deepEqual(studioSave.copying, { buttons: ["Open", "Save a copy to another folder", "Delete"], remember: false, offered: FOLDER, note: "“Browser report” is already in your vault at " + FOLDER + "/Studio/Browser report.md. You can save another copy below; the earlier file stays where it is.", copy: FOLDER + "/Copies/Browser report.md", earlierKept: true, setting: FOLDER + "/Studio" });
   assert.deepEqual(studioSave.reopening, { opened: true, quiet: 0, again: "“Browser report” is already open.", tabsWithIt: 1 });
   step("an item made in the browser asks for its folder; a remembered folder serves the next one, with a spinner while it is saved");
+
+  // Several Studio items at once: "Save several…" lists the finished ones to tick, and they go into one folder.
+  const manyItems = [
+    { id: "art-many-1", title: "First of many", kind: "report", lifecycle: "ready", checks: 0, created: 2000 },
+    { id: "art-many-2", title: "Second of many", kind: "report", lifecycle: "ready", checks: 0, created: 3000 },
+    { id: "art-many-3", title: "Still being made", kind: "report", lifecycle: "generating", checks: -100000, created: 4000 },
+  ];
+  server.state.notebooks["0"][1].artifacts.push(...manyItems);
+  const many = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="studio"]').click();
+    plugin.refreshViews("studio");
+    const row = (title) => wait(() => [...view.querySelectorAll(".extendlm-artifact")].find((el) => el.innerText.includes(title)), 15000);
+    await row("Second of many");
+    const several = () => view.querySelector('.extendlm-studio-filter [aria-label="Choose several Studio items and save them into your vault"]');
+    const dialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save Studio items to vault" && m.querySelector(".extendlm-import-row")), 15000);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const listed = (modal) => [...modal.querySelectorAll(".extendlm-import-row")].map((item) => ({ title: item.querySelector(".extendlm-import-title").innerText.trim(), detail: item.querySelector(".extendlm-import-detail")?.innerText.trim() ?? "", box: item.querySelector("input") }));
+    // The list is sorted, newest first when the items say when they were made, and can be searched by title.
+    const rowTitles = () => [...view.querySelectorAll(".extendlm-artifact .extendlm-artifact-title")].map((el) => el.innerText);
+    const known = (titles) => titles.filter((title) => /many|Still/.test(title));
+    const orderSelect = () => view.querySelector(".extendlm-studio-filter .extendlm-list-order");
+    const setOrder = async (value) => { const select = orderSelect(); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const sorting = { orders: [...orderSelect().options].map((option) => option.text), chosen: orderSelect().value, newest: known(rowTitles()), undatedLast: !/many|Still/.test(rowTitles().at(-1)) };
+    await setOrder("oldest");
+    sorting.oldest = known(rowTitles());
+    await setOrder("title");
+    sorting.byTitle = known(rowTitles());
+    sorting.kept = plugin.settings.studioOrder;
+    await setOrder("newest");
+    const search = view.querySelector(".extendlm-list-search-input");
+    const type = async (words) => { search.value = words; search.dispatchEvent(new Event("input")); await sleep(200); };
+    search.focus();
+    await type("SECOND");
+    sorting.searched = rowTitles();
+    // The field that is typed in stays the same field: only the rows are drawn anew.
+    sorting.stillTyping = search.isConnected && search.ownerDocument.activeElement === search;
+    await type("no such item");
+    sorting.none = view.querySelector(".extendlm-pane:not(.is-hidden) .extendlm-pane-body").innerText.trim();
+    await type("");
+    sorting.placeholder = search.getAttribute("placeholder");
+    const label = several().innerText.trim();
+    several().click();
+    let modal = await dialog();
+    const rows = listed(modal);
+    // The dialog has the same two lists, and starts with the type and the order of the list it was opened from.
+    const pickIn = async (cls, value) => { const select = modal.querySelector(".extendlm-import-view " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const inDialog = { types: [...modal.querySelectorAll(".extendlm-import-view .extendlm-list-type option")].map((option) => option.text), orders: [...modal.querySelectorAll(".extendlm-import-view .extendlm-list-order option")].map((option) => option.text), order: modal.querySelector(".extendlm-import-view .extendlm-list-order").value, newest: rows.map((item) => item.title).filter((title) => /many/.test(title)) };
+    const offered = rows.filter((item) => item.title !== "Still being made" && /many/.test(item.title)).map((item) => item.title + " | " + item.detail);
+    const beingMade = rows.some((item) => item.title === "Still being made");
+    const others = rows.filter((item) => !/many|Still/.test(item.title)).map((item) => item.detail);
+    const folderOffered = modal.querySelector('input[type="text"]').value;
+    const buttons = [...modal.querySelectorAll("button")].map((button) => button.innerText).filter(Boolean);
+    // Nothing ticked: the dialog says so and stays.
+    press(modal, "Save");
+    const nothing = await wait(() => notices().find((text) => /Select at least one item/.test(text)), 10000);
+    // Narrowed to the reports and sorted by title, "Select visible" ticks just those.
+    await pickIn(".extendlm-list-type", "report");
+    await pickIn(".extendlm-list-order", "title");
+    inDialog.reports = listed(modal).map((item) => item.title);
+    press(modal, "Select visible");
+    const counted = [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).find((text) => text.startsWith("Selected"));
+    const input = modal.querySelector('input[type="text"]');
+    input.value = FOLDER + "/Many";
+    input.dispatchEvent(new Event("input"));
+    clearNotices();
+    press(modal, "Save");
+    const summary = await wait(() => notices().find((text) => /^Saved 2 items/.test(text)), 30000);
+    // One line for all of them, not one for each.
+    const each = notices().filter((text) => text.startsWith("Saved “")).length;
+    const files = app.vault.getFiles().filter((file) => file.path.startsWith(FOLDER + "/Many/")).map((file) => file.name).sort();
+    const open = [];
+    for (const title of ["First of many", "Second of many"]) open.push(!!(await wait(async () => (await row(title)).querySelector('[aria-label="Open"]'), 15000)));
+    // Asked again, the dialog says which ones the vault has. A narrowed list offers what it shows.
+    several().click();
+    modal = await dialog();
+    const marked = listed(modal).filter((item) => /in vault/.test(item.detail) && /of many/.test(item.title)).map((item) => item.title + " | " + item.detail).sort();
+    press(modal, "Cancel");
+    await wait(() => q(".modal").length === 0, 10000);
+    let select = view.querySelector(".extendlm-studio-filter select");
+    select.value = "mind_map";
+    select.dispatchEvent(new Event("change"));
+    await sleep(300);
+    several().click();
+    modal = await dialog();
+    const narrowed = listed(modal).map((item) => item.detail.split(" · ")[0]).concat(modal.querySelector(".extendlm-import-view .extendlm-list-type").value);
+    press(modal, "Cancel");
+    await wait(() => q(".modal").length === 0, 10000);
+    select = view.querySelector(".extendlm-studio-filter select");
+    select.value = "";
+    select.dispatchEvent(new Event("change"));
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return { label, sorting, inDialog, offered: offered.sort(), beingMade, others, folderOffered, buttons, nothing: !!nothing, counted, summary, each, files, open, marked, narrowed };
+  `);
+  server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !manyItems.includes(artifact));
+  assert.deepEqual(many, {
+    sorting: {
+      orders: ["Newest", "Oldest", "A–Z"],
+      chosen: "newest",
+      newest: ["Still being made", "Second of many", "First of many"],
+      undatedLast: true,
+      oldest: ["First of many", "Second of many", "Still being made"],
+      byTitle: ["First of many", "Second of many", "Still being made"],
+      kept: "title",
+      searched: ["Second of many"],
+      stillTyping: true,
+      none: "Nothing matches.",
+      placeholder: "Search by title",
+    },
+    inDialog: { types: ["All types (3)", "Mind map (1)", "Report (2)"], orders: ["Newest", "Oldest", "A–Z"], order: "newest", newest: ["Second of many", "First of many"], reports: ["First of many", "Second of many"] },
+    label: "Save several…",
+    offered: ["First of many | Report", "Second of many | Report"],
+    beingMade: false,
+    others: ["Mind map · in vault"],
+    folderOffered: FOLDER,
+    buttons: ["Select visible", "Clear selection", "Cancel", "Save"],
+    nothing: true,
+    counted: "Selected items · 2",
+    summary: "Saved 2 items into " + FOLDER + "/Many.",
+    each: 0,
+    files: ["First of many.md", "Second of many.md"],
+    open: [true, true],
+    marked: ["First of many | Report · in vault", "Second of many | Report · in vault"],
+    narrowed: ["Mind map", "mind_map"],
+  });
+  step("save several Studio items at once into one folder, picked in a dialog");
 
   // The dialog's options as ExtendLM publishes them. The plugin asked for the file when it started; here the
   // server gets one with a format and an option this plugin version has no texts for.
@@ -1100,7 +1312,10 @@ try {
     clearNotices();
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="sources"]').click();
-    (await wait(() => view.querySelector('.extendlm-tabs-actions [aria-label="Import sources as notes"]'))).click();
+    // "Save several…" stands above the list of sources, as it does above the Studio items.
+    const several = await wait(() => view.querySelector('.extendlm-list-actions [aria-label="Import sources as notes"]'));
+    const severalLabel = several.innerText.trim() + (view.querySelector('.extendlm-tabs-actions [aria-label="Import sources as notes"]') ? " (also in the tab bar)" : "");
+    several.click();
     const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
     const rows = [...modal.querySelectorAll(".extendlm-import-row")];
     const offered = rows.map((row) => row.innerText.trim());
@@ -1115,15 +1330,84 @@ try {
     const text = await app.vault.adapter.read(FOLDER + "/Sources/Second page.md");
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { offered, counted, summary, files, text };
+    return { offered, counted, summary, files, text, severalLabel };
   `);
   for (const source of [webSource, secondSource]) journal().splice(journal().indexOf(source), 1);
+  assert.equal(importedSources.severalLabel, "Save several…");
   assert.ok(importedSources.offered.includes("Web page") && importedSources.offered.includes("Second page") && !importedSources.offered.includes("Alpha"), "the dialog offers the wrong sources: " + importedSources.offered.join(", "));
   assert.equal(importedSources.counted, "Selected sources · 2");
   assert.equal(importedSources.summary, "Imported 1 source into " + FOLDER + "/Sources.\n1 source is already in that folder and was left as it is.");
   assert.deepEqual(importedSources.files, ["Second page.md", "Web page.md"]);
   assert.equal(importedSources.text, '---\ntype: "notebooklm-source"\nnotebooklm_id: "src-web-2"\n---\n# Second page\n\nMore from the web.\n');
   step("import several sources as notes; one already in the folder is left as it is");
+
+  // The list of sources can be searched, narrowed to one type of source and sorted. Gemini Notebook does not say
+  // when a source was added, so there is no order by date here.
+  const typedSources = [
+    { id: "src-typed-1", title: "Zeta paper", type: "PDF", content: "A paper." },
+    { id: "src-typed-2", title: "alpha video", type: "YOUTUBE", content: "A video." },
+    { id: "src-typed-3", title: "Beta sheet", type: "DRIVE_SHEET", content: "A sheet." },
+  ];
+  journal().push(...typedSources);
+  const sourceList = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="sources"]').click();
+    view.querySelector('.extendlm-tabs-actions [aria-label="Refresh"]').click();
+    const titles = () => [...view.querySelectorAll(".extendlm-source .extendlm-source-title")].map((el) => el.innerText);
+    await wait(() => titles().includes("Beta sheet"), 20000);
+    const pane = view.querySelector(".extendlm-pane:not(.is-hidden)");
+    const pick = async (cls, value) => { const select = pane.querySelector(".extendlm-list-actions " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const options = (cls) => [...pane.querySelectorAll(".extendlm-list-actions " + cls + " option")].map((option) => option.text);
+    const original = titles();
+    const list = { types: options(".extendlm-list-type").map((text) => text.replace(/ \\(\\d+\\)$/, "")), all: options(".extendlm-list-type")[0] === "All types (" + original.length + ")", orders: options(".extendlm-list-order"), order: pane.querySelector(".extendlm-list-order").value };
+    await pick(".extendlm-list-type", "youtube");
+    list.videos = titles();
+    await pick(".extendlm-list-type", "drive_sheets");
+    list.sheets = titles();
+    await pick(".extendlm-list-type", "");
+    await pick(".extendlm-list-order", "title");
+    const sorted = titles();
+    list.byTitle = JSON.stringify(sorted) === JSON.stringify([...original].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }))) && JSON.stringify(sorted) !== JSON.stringify(original);
+    list.kept = plugin.settings.sourceOrder;
+    const search = pane.querySelector(".extendlm-list-search-input");
+    const type = async (words) => { search.value = words; search.dispatchEvent(new Event("input")); await sleep(200); };
+    await type("PAPER");
+    list.searched = titles();
+    await type("no such source");
+    list.none = pane.querySelector(".extendlm-pane-body").innerText.trim().split("\\n")[0];
+    await type("");
+    // "Save several…" opens its dialog on the type and the order of this list.
+    await pick(".extendlm-list-type", "pdf");
+    pane.querySelector('.extendlm-list-actions [aria-label="Import sources as notes"]').click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
+    list.dialog = { type: modal.querySelector(".extendlm-import-view .extendlm-list-type").value, order: modal.querySelector(".extendlm-import-view .extendlm-list-order").value, rows: [...modal.querySelectorAll(".extendlm-import-row")].map((row) => row.innerText.trim()) };
+    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    await pick(".extendlm-list-type", "");
+    await pick(".extendlm-list-order", "original");
+    list.back = JSON.stringify(titles()) === JSON.stringify(original);
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return list;
+  `);
+  for (const source of typedSources) journal().splice(journal().indexOf(source), 1);
+  assert.ok(["All types", "Pasted text", "PDF", "YouTube", "Google Sheets"].every((name) => sourceList.types.includes(name)), "the list of source types lacks some: " + sourceList.types.join(", "));
+  assert.deepEqual({ ...sourceList, types: null }, {
+    types: null,
+    all: true,
+    orders: ["Original order", "A–Z"],
+    order: "original",
+    videos: ["alpha video"],
+    sheets: ["Beta sheet"],
+    byTitle: true,
+    kept: "title",
+    searched: ["Zeta paper"],
+    none: "Nothing matches.",
+    dialog: { type: "pdf", order: "title", rows: ["Zeta paper"] },
+    back: true,
+  });
+  step("the list of sources is searched, narrowed to one type and sorted; its dialog starts the same way");
 
   const oldIds = journal().map((source) => source.id);
   const attachments = await inObsidian(`
@@ -1232,6 +1516,9 @@ try {
     // A folder of one's own, remembered for later.
     saveButton().click();
     dialog = await saveDialog();
+    // Next to where the note goes, the dialog says how it is kept in sync afterwards.
+    const syncRow = dialog.querySelector(".extendlm-chat-sync");
+    const sync = { name: syncRow.querySelector(".setting-item-name").innerText, text: syncRow.querySelector(".setting-item-description").innerText, buttons: syncRow.querySelectorAll("button").length };
     const input = dialog.querySelector('input[type="text"]');
     input.focus();
     input.value = FOLDER + "/Chats/";
@@ -1241,21 +1528,26 @@ try {
     press(dialog, "Save");
     const saved = await wait(() => notices().find((text) => /Saved the chat to/.test(text)), 15000);
     const file = await savedNote(null);
+    sync.first = plugin.settings.chatNote?.path === file?.path;
     const text = file ? await app.vault.read(file) : "";
     app.workspace.getLeaf(false).detach();
     // The next chat goes there without a question.
     clearNotices();
     saveButton().click();
     const second = await savedNote(file ? file.path : null);
+    // Only the chat note that was saved last is kept in sync.
+    sync.second = plugin.settings.chatNote?.path === second?.path;
     const asked = q(".modal").length;
     app.workspace.getLeaf(false).detach();
     // One question and its answer on their own, in a note named after the question.
     [...view.querySelector(".extendlm-answer-actions").querySelectorAll("button")].find((button) => button.innerText === "Save as note").click();
     const single = await wait(() => { const active = app.workspace.getActiveFile(); return active && active.basename.startsWith("Asked in the browser") && active; }, 15000);
     const singleText = single ? await app.vault.read(single) : "";
+    // One answer on its own is not a chat to keep in sync.
+    sync.afterSingle = plugin.settings.chatNote?.path === second?.path;
     app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
-    return { afterCancel, afterReplace, offered, backedOut, saved, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText, field };
+    return { afterCancel, afterReplace, offered, backedOut, saved, sync, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText, field };
   `);
   assert.deepEqual([replaced.offered, replaced.backedOut], [FOLDER, { saved: 0, setting: "", active: "Alpha" }]);
   assert.deepEqual([replaced.setting, replaced.asked], [FOLDER + "/Chats", 0]);
@@ -1270,7 +1562,187 @@ try {
   assert.match(replaced.text, /^Chat with “Journal” in Gemini Notebook, saved on \d{4}-\d{2}-\d{2}\./);
   assert.ok(replaced.text.includes("> [!question]\n> Asked in the browser?\n\nYes, in the browser [1].\n\n[1] [[" + citedNote + "]]: quoted"), "the saved chat has no question, answer or link: " + replaced.text.slice(0, 300));
   assert.ok(replaced.text.includes("> [!question]\n> Asked later in the browser?\n\nLater, yes."));
+  assert.deepEqual(replaced.sync, {
+    name: "Auto sync",
+    text: "This note is kept in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. No chat note is in sync yet.",
+    buttons: 0,
+    first: true,
+    second: true,
+    afterSingle: true,
+  });
+  assert.ok(replaced.saved.endsWith("\nIt is kept in sync every 15 minutes."), "saving the chat does not say that it is kept in sync: " + replaced.saved);
   step("replace the sidebar's chat only when asked; save a chat as a note in a chosen folder, remembered for the next");
+
+  // A long conversation: the sidebar keeps its newest 30 questions. The two buttons for the entire chat read
+  // the earlier ones from Gemini Notebook, with a spinner on the button that was pressed.
+  server.state.chats["nb-journal"] = {
+    conversation_id: "conv-long",
+    turns: Array.from({ length: 35 }, (_, index) => ({ question: "Long question " + (index + 1) + "?", answer: "Long answer " + (index + 1) + ".", citations: [], citation_mappings: [] })),
+  };
+  const chatReadsBeforeLong = server.state.calls.get_last_notebook_chat || 0;
+  const long = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('.extendlm-tabs-actions [aria-label="Restore chat from Gemini Notebook"]').click();
+    const replace = await wait(() => q(".modal").find((m) => m.innerText.includes("Replace the chat in the sidebar?")), 15000);
+    [...replace.querySelectorAll("button")].find((button) => button.innerText === "Replace").click();
+    await wait(() => view.querySelectorAll(".extendlm-question").length === 30, 20000);
+    const shown = { first: view.querySelector(".extendlm-question").innerText, kept: plugin.savedChat("nb-journal").turns.length };
+    const row = view.querySelector(".extendlm-chat-actions");
+    const rowButton = (text) => [...row.querySelectorAll("button")].find((item) => item.innerText.trim() === text);
+    const seen = [];
+    const watcher = new MutationObserver(() => {
+      const turning = [...row.querySelectorAll("button")].find((item) => item.querySelector(".extendlm-spinner"));
+      if (turning) seen.push(turning.innerText.trim() + ", both wait: " + [...row.querySelectorAll("button")].every((item) => item.disabled));
+    });
+    watcher.observe(row, { childList: true, subtree: true });
+    const target = await app.vault.create("Long chat.md", "");
+    await app.workspace.getLeaf(false).openFile(target);
+    await sleep(400);
+    const editor = app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view.editor;
+    const callouts = (text) => text.split("> [!question]").length - 1;
+    rowButton("Insert entire chat").click();
+    await wait(() => callouts(editor.getValue()) >= 30, 20000);
+    const inserted = { callouts: callouts(editor.getValue()), first: editor.getValue().startsWith("> [!question]\\n> Long question 1?"), last: editor.getValue().includes("Long answer 35.") };
+    rowButton("Save entire chat").click();
+    const file = await wait(() => { const active = app.workspace.getActiveFile(); return active && active.basename.startsWith("Chat with Journal") && active; }, 20000);
+    const text = file ? await app.vault.read(file) : "";
+    await sleep(300);
+    watcher.disconnect();
+    const saved = { callouts: callouts(text), first: text.includes("Long question 1?"), last: text.includes("Long answer 35.") };
+    const after = [...row.querySelectorAll("button")].map((item) => item.innerText.trim() + ", waits: " + item.disabled + ", turns: " + !!item.querySelector(".extendlm-spinner"));
+    app.workspace.getLeaf(false).detach();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    await app.vault.delete(target);
+    clearNotices();
+    const kept = plugin.settings.chatNote;
+    const synced = kept ? { thisNote: kept.path === file?.path, conversation: kept.conversationId, turns: kept.turns } : null;
+    return { shown, seen: [...new Set(seen)], inserted, saved, after, synced, sidebar: view.querySelectorAll(".extendlm-question").length };
+  `);
+  assert.deepEqual(long, {
+    shown: { first: "Long question 6?", kept: 30 },
+    seen: ["Insert entire chat, both wait: true", "Save entire chat, both wait: true"],
+    inserted: { callouts: 35, first: true, last: true },
+    saved: { callouts: 35, first: true, last: true },
+    after: ["Insert entire chat, waits: false, turns: false", "Save entire chat, waits: false, turns: false"],
+    synced: { thisNote: true, conversation: "conv-long", turns: 35 },
+    sidebar: 30,
+  });
+  // Three reads of the conversation, page by page: one to restore it, and one for each of the two buttons.
+  assert.equal((server.state.calls.get_last_notebook_chat || 0) - chatReadsBeforeLong, 3 * Math.ceil(35 / server.state.chatPageSize));
+  step("a long conversation: the sidebar keeps 30 questions, the entire chat is read for inserting and saving, with a spinner");
+
+  // Chat auto sync: the chat note that was saved last and the sidebar follow the conversation in Gemini
+  // Notebook. "Sync now" does at once what the timer does every 15 minutes.
+  const longChat = server.state.chats["nb-journal"];
+  const browserTurn = (n) => ({ question: "Long question " + n + "?", answer: "Long answer " + n + ".", citations: [], citation_mappings: [] });
+  longChat.turns.push(browserTurn(36), browserTurn(37));
+  const syncing = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const synced = plugin.settings.chatNote;
+    const file = app.vault.getFileByPath(synced.path);
+    const callouts = (text) => text.split("> [!question]").length - 1;
+    const chatNotes = () => app.vault.getFiles().filter((item) => item.path.startsWith(FOLDER + "/Chats/")).length;
+    const notesBefore = chatNotes();
+    // What the user wrote into the note stays where it is.
+    await app.vault.append(file, "\\nMy own remark.\\n");
+    // The dialog that asks where the chat is saved names the note that is in sync, and has "Sync now".
+    const chatFolder = plugin.settings.chatFolder;
+    plugin.settings.chatFolder = "";
+    [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
+    const dialog = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
+    plugin.settings.chatFolder = chatFolder;
+    const row = dialog.querySelector(".extendlm-chat-sync");
+    const shown = { name: row.querySelector(".setting-item-name").innerText, text: row.querySelector(".setting-item-description").innerText.replace(synced.path, "PATH"), buttons: [...row.querySelectorAll("button")].map((button) => button.innerText.trim()) };
+    const syncNow = row.querySelector("button");
+    const seen = { spinner: false, waits: false };
+    const watcher = new MutationObserver(() => {
+      if (syncNow.querySelector(".extendlm-spinner")) { seen.spinner = true; seen.waits = syncNow.disabled; }
+    });
+    watcher.observe(syncNow, { childList: true, subtree: true, attributes: true });
+    syncNow.click();
+    const added = await wait(() => notices().find((text) => text.startsWith("Added ")), 20000);
+    await wait(() => !syncNow.disabled, 10000);
+    watcher.disconnect();
+    [...dialog.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    const text = await app.vault.read(file);
+    const afterNow = { added: added ? added.replace(synced.path, "PATH") : null, callouts: callouts(text), remarkStays: text.indexOf("My own remark.") > 0 && text.indexOf("My own remark.") < text.indexOf("Long question 36?"), once: text.split("Long answer 35.").length - 1, last: text.trimEnd().endsWith("Long answer 37."), kept: plugin.settings.chatNote.turns, newNotes: chatNotes() - notesBefore };
+    const questions = [...view.querySelectorAll(".extendlm-question")].map((el) => el.innerText);
+    const sidebar = { count: questions.length, first: questions[0], last: questions[questions.length - 1] };
+    // Again: nothing is new.
+    clearNotices();
+    await plugin.syncChat(true);
+    const again = { notice: notices().find((item) => item.includes("up to date")) ?? null, same: (await app.vault.read(file)) === text };
+    clearNotices();
+    return { shown, seen, afterNow, sidebar, again };
+  `);
+  assert.deepEqual(syncing, {
+    shown: {
+      name: "Auto sync",
+      text: "This note is kept in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. In sync now: PATH. Saving here moves auto sync to the new note.",
+      buttons: ["Sync now"],
+    },
+    seen: { spinner: true, waits: true },
+    afterNow: { added: "Added 2 new questions to PATH.", callouts: 37, remarkStays: true, once: 1, last: true, kept: 37, newNotes: 0 },
+    sidebar: { count: 30, first: "Long question 8?", last: "Long question 37?" },
+    again: { notice: "The chat is up to date.", same: true },
+  });
+  // The timer's run says nothing. The note is open for editing here, so the new question goes in through its editor.
+  longChat.turns.push(browserTurn(38));
+  const quietSync = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const file = app.vault.getFileByPath(plugin.settings.chatNote.path);
+    const callouts = (text) => text.split("> [!question]").length - 1;
+    await app.workspace.getLeaf("tab").openFile(file);
+    await sleep(500);
+    const editor = app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view.editor;
+    await plugin.syncChat();
+    const quiet = { callouts: callouts(editor.getValue()), last: editor.getValue().trimEnd().endsWith("Long answer 38."), notices: notices().length, kept: plugin.settings.chatNote.turns, sidebarLast: [...view.querySelectorAll(".extendlm-question")].pop().innerText };
+    quiet.onDisk = await wait(async () => callouts(await app.vault.read(file)) === 38, 15000);
+    app.workspace.getLeaf(false).detach();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    return quiet;
+  `);
+  assert.deepEqual(quietSync, { callouts: 38, last: true, notices: 0, kept: 38, sidebarLast: "Long question 38?", onDisk: true });
+  // A new chat in Gemini Notebook is another conversation: the note and the sidebar keep theirs. A deleted
+  // note ends auto sync and is not made again. Switched off, the dialog says so.
+  server.state.chats["nb-journal"] = { conversation_id: "conv-newer", turns: [browserTurn(1)] };
+  const syncEnds = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const synced = plugin.settings.chatNote;
+    const file = app.vault.getFileByPath(synced.path);
+    const before = await app.vault.read(file);
+    await plugin.syncChat(true);
+    const other = { notice: notices().find((item) => item.includes("newer chat")) ?? null, same: (await app.vault.read(file)) === before, sidebarLast: [...view.querySelectorAll(".extendlm-question")].pop().innerText, still: plugin.settings.chatNote?.path === synced.path };
+    clearNotices();
+    await app.vault.delete(file);
+    await plugin.syncChat(true);
+    const gone = { notice: (notices().find((item) => item.includes("no longer in the vault")) ?? "").replace(synced.path, "PATH"), record: plugin.settings.chatNote ?? null, remade: !!app.vault.getFileByPath(synced.path) };
+    plugin.settings.chatSync = false;
+    const chatFolder = plugin.settings.chatFolder;
+    plugin.settings.chatFolder = "";
+    [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
+    const dialog = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
+    plugin.settings.chatFolder = chatFolder;
+    const off = { text: dialog.querySelector(".extendlm-chat-sync .setting-item-description").innerText, buttons: dialog.querySelectorAll(".extendlm-chat-sync button").length };
+    [...dialog.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    plugin.settings.chatSync = true;
+    await plugin.saveSettings();
+    clearNotices();
+    return { other, gone, off };
+  `);
+  server.state.chats["nb-journal"] = longChat;
+  assert.deepEqual(syncEnds, {
+    other: { notice: "Gemini Notebook has a newer chat. The note keeps the chat it was saved from.", same: true, sidebarLast: "Long question 38?", still: true },
+    gone: { notice: "PATH is no longer in the vault, so auto sync stopped.", record: null, remade: false },
+    off: { text: "Auto sync is turned off in the plugin's settings, so this note stays as it is saved.", buttons: 0 },
+  });
+  step("chat auto sync: Sync now and the timer add new questions to the chat note saved last and to the sidebar");
 
   const remote = { id: "remote-new", title: "Beta", content: "Only in the notebook." };
   server.state.notebooks["0"][1].notes.push(remote);
@@ -1324,7 +1796,8 @@ try {
   `);
   const settings = settingsTab.names;
   // The language of a Studio item is chosen in the Generate dialog only.
-  assert.equal(settings.length, 12);
+  assert.equal(settings.length, 13);
+  assert.ok(settings.includes("Auto sync chat"), "the settings tab has no row for chat auto sync");
   assert.ok(!settings.some((name) => /language/i.test(name)), "the settings tab still has a language row");
   assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");

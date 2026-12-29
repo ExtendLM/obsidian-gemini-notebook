@@ -1,18 +1,27 @@
 // The sidebar's Studio tab: a button per kind of item to make, and the notebook's Studio items with their state:
-// save one into the vault, open the saved file, play audio, delete it. The list is read when the tab is first shown.
+// save one into the vault or several at once, open the saved file, play audio, delete it. The list can be
+// searched, narrowed to one type and sorted. It is read when the tab is first shown.
 
 import { Notice, setIcon, TFile } from "obsidian";
 
 import { t, type MessageKey } from "../i18n";
 import type ExtendLMPlugin from "../main";
+import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } from "../listView";
 import type { Artifact } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
 import { STUDIO_KINDS, studioKindInfo } from "../studioKinds";
+import { keepTyping, renderSearch, renderTypeAndOrder } from "./listControls";
 import { renderSourcesLink } from "./sourcesLink";
 
 const KIND_LABELS = new Set(["audio", "video", "report", "quiz", "flashcards", "mind_map", "slide_deck", "infographic", "data_table", "comic"]);
 
 export const kindLabel = (kind: string): string => t((KIND_LABELS.has(kind) ? "studio_kind_" + kind : "studio_kind_other") as MessageKey);
+
+/** The type an item is listed under: its kind, and "other" for every kind the plugin has no word for. */
+export const kindKey = (kind: string): string => (KIND_LABELS.has(kind) ? kind : "other");
+
+/** A Studio item as a list sees it. */
+export const listedArtifact = (artifact: Artifact): Listed => ({ title: artifact.title || kindLabel(artifact.kind), type: kindKey(artifact.kind), date: artifact.createdAt });
 
 export class StudioPanel {
   private active = false;
@@ -23,8 +32,10 @@ export class StudioPanel {
   private problem: unknown = null;
   private notebookId: string | undefined;
   private busy = new Set<string>();
-  /** The kind of item the list is narrowed to; "" shows every kind. */
-  private filter = "";
+  /** What the list shows of the items: the searched words, the one type, the order. */
+  private readonly view: ListView = { query: "", type: "", order: "newest" };
+  private searchEl: HTMLInputElement | null = null;
+  private bodyEl: HTMLElement | null = null;
   private sourcesLinkEl: HTMLElement | null = null;
   /** The item whose audio player is shown, with the saved file's address. */
   private playing: { id: string; url: string } | null = null;
@@ -57,7 +68,8 @@ export class StudioPanel {
       this.artifacts = null;
       this.problem = null;
       this.playing = null;
-      this.filter = "";
+      this.view.query = "";
+      this.view.type = "";
       reload = true;
     }
     if (reload && !this.active) this.stale = true;
@@ -132,6 +144,9 @@ export class StudioPanel {
 
   private render(): void {
     const el = this.el;
+    const typedIn = this.searchEl;
+    this.searchEl = null;
+    this.bodyEl = null;
     el.empty();
     el.toggleClass("is-hidden", !this.active);
     if (!this.active) return;
@@ -165,25 +180,55 @@ export class StudioPanel {
       body.createDiv({ cls: "extendlm-muted", text: t("studio_empty") });
       return;
     }
-    // The list can be narrowed to one kind of item. Only kinds the notebook has are offered.
-    const counts = new Map<string, number>();
-    for (const artifact of this.artifacts) counts.set(artifact.kind, (counts.get(artifact.kind) ?? 0) + 1);
-    if (!counts.has(this.filter)) this.filter = "";
-    const heading = el.createDiv({ cls: "extendlm-studio-filter" });
-    heading.createSpan({ cls: "extendlm-section-label", text: t("studio_items_label") });
-    const select = heading.createEl("select", { cls: "dropdown", attr: { "aria-label": t("studio_filter_tip") } });
-    select.createEl("option", { value: "", text: t("studio_filter_all") + " (" + this.artifacts.length + ")" });
-    for (const [kind, count] of counts) select.createEl("option", { value: kind, text: kindLabel(kind) + " (" + count + ")" });
-    select.value = this.filter;
-    select.addEventListener("change", () => {
-      this.filter = select.value;
-      this.render();
+    // The list can be searched, narrowed to one type of item and sorted. Only types the notebook has are
+    // offered, and the orders by date only when the items say when they were made.
+    const artifacts = this.artifacts;
+    const view = this.view;
+    const types = typeCounts(artifacts, listedArtifact);
+    if (!types.has(view.type)) view.type = "";
+    const orders = ordersFor(artifacts.map(listedArtifact));
+    view.order = orderIn(this.plugin.settings.studioOrder, orders);
+    const controls = el.createDiv({ cls: "extendlm-list-controls" });
+    const top = controls.createDiv({ cls: "extendlm-list-search" });
+    top.createSpan({ cls: "extendlm-section-label", text: t("studio_items_label") });
+    this.searchEl = renderSearch(top, view, () => this.renderRows());
+    keepTyping(typedIn, this.searchEl);
+    const row = controls.createDiv({ cls: "extendlm-list-row extendlm-studio-filter" });
+    renderTypeAndOrder(row, {
+      view,
+      total: artifacts.length,
+      types,
+      typeLabel: kindLabel,
+      typeTip: t("studio_filter_tip"),
+      orders,
+      changed: (what) => {
+        if (what === "order") {
+          this.plugin.settings.studioOrder = view.order;
+          void this.plugin.saveSettings();
+        }
+        this.renderRows();
+      },
     });
-    // The label and the filter stand above the list, which scrolls by itself.
-    el.insertBefore(heading, body);
-    for (const artifact of this.artifacts) {
-      if (!this.filter || artifact.kind === this.filter) this.renderItem(body, artifact);
-    }
+    // Several items at once: a dialog lists them, to tick and save into one folder. It starts with the type
+    // and the order of this list.
+    const several = row.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("studio_save_many_tip") } });
+    setIcon(several.createSpan({ cls: "extendlm-button-icon" }), "download");
+    several.createSpan({ text: t("save_many_button") });
+    several.addEventListener("click", () => void this.plugin.saveArtifacts(artifacts, { type: view.type, order: view.order }));
+    // The controls stand above the list, which scrolls by itself.
+    el.insertBefore(controls, body);
+    this.bodyEl = body;
+    this.renderRows();
+  }
+
+  /** The rows of the list, as searched, narrowed and sorted now. */
+  private renderRows(): void {
+    const body = this.bodyEl;
+    if (!body || !this.artifacts) return;
+    body.empty();
+    const shown = listed(this.artifacts, listedArtifact, this.view);
+    if (shown.length === 0) body.createDiv({ cls: "extendlm-muted", text: t("list_no_match") });
+    for (const artifact of shown) this.renderItem(body, artifact);
   }
 
   private renderItem(body: HTMLElement, artifact: Artifact): void {

@@ -109,6 +109,12 @@ export class StudioTracker {
   /** Remembers an item that was just started, to save it when it is ready. */
   async track(target: NotebookTarget, artifactId: string, kind: string, title: string, folder: string): Promise<StudioJob> {
     const job: StudioJob = { artifactId, notebookId: target.notebookId, authUserId: target.authUserId, kind, title, folder, status: "generating", startedAt: this.now() };
+    await this.remember(job);
+    return job;
+  }
+
+  /** Keeps an entry: an item that was started here, or one made elsewhere that was saved from here. */
+  async remember(job: StudioJob): Promise<void> {
     this.jobs.push(job);
     // Finished entries are history only; the oldest make room.
     while (this.jobs.length > MAX_KEPT_JOBS) {
@@ -117,7 +123,6 @@ export class StudioTracker {
       this.jobs.splice(done, 1);
     }
     await this.persist();
-    return job;
   }
 
   /** A separate, editable copy. Keep the job's Markdown path and any existing canvas intact. */

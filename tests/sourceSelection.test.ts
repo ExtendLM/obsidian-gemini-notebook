@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
 import { isSelectable, offAfterChoice, sameIds, sourceSelection } from "../src/sourceSelection";
 
-const source = (id: string, more: Partial<NotebookSource> = {}): NotebookSource => ({ id, title: "Source " + id, kind: "source", ready: true, failed: false, ...more });
+const source = (id: string, more: Partial<Pick<NotebookSource, "title" | "kind" | "ready" | "failed">> = {}): NotebookSource => ({ id, title: "Source " + id, kind: "source", ready: true, failed: false, type: "", ...more });
 const sources = [source("a"), source("b"), source("c"), source("busy", { ready: false }), source("bad", { ready: false, failed: true }), source("note", { kind: "note" })];
 
 describe("the choice of sources", () => {

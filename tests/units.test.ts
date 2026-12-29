@@ -6,7 +6,7 @@ import en from "../src/locales/en";
 import es from "../src/locales/es";
 import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
-import { chatMarkdown, hasFullerQuotes, questionCallout, sameChat, shortQuote, toSavedTurn, turnMarkdown } from "../src/chatTurns";
+import { chatMarkdown, hasFullerQuotes, questionCallout, sameChat, shortQuote, toSavedTurn, turnMarkdown, wholeChatTurns } from "../src/chatTurns";
 import { itemDocument } from "../src/notebookSave";
 import { folderSetting, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
@@ -16,11 +16,11 @@ import { sseDataPayloads } from "../src/mcp/sse";
 
 describe("sources a question may name", () => {
   const list: NotebookSource[] = [
-    { id: "s1", title: "Ready", kind: "source", ready: true, failed: false },
-    { id: "s2", title: "Switched off", kind: "source", ready: true, failed: false },
-    { id: "s3", title: "Being processed", kind: "source", ready: false, failed: false },
-    { id: "s4", title: "Failed", kind: "source", ready: false, failed: true },
-    { id: "n1", title: "A note", kind: "note", ready: true, failed: false },
+    { id: "s1", title: "Ready", kind: "source", ready: true, failed: false, type: "" },
+    { id: "s2", title: "Switched off", kind: "source", ready: true, failed: false, type: "" },
+    { id: "s3", title: "Being processed", kind: "source", ready: false, failed: false, type: "" },
+    { id: "s4", title: "Failed", kind: "source", ready: false, failed: true, type: "" },
+    { id: "n1", title: "A note", kind: "note", ready: true, failed: false, type: "" },
   ];
 
   it("names ready sources that are switched on, and never a note", () => {
@@ -61,6 +61,15 @@ describe("chat turns", () => {
     expect(hasFullerQuotes([keptTurn("x".repeat(800))], [keptTurn("x".repeat(800))])).toBe(false);
     expect(hasFullerQuotes([keptTurn("short and whole")], [keptTurn("short and whole, with more")])).toBe(false);
     expect(hasFullerQuotes([keptTurn("x".repeat(260) + "…")], [])).toBe(false);
+    // The entire chat: what Gemini Notebook holds, when that is the conversation on screen and it has no fewer turns.
+    const side = (conversationId: string | undefined, count: number) => ({ conversationId, turns: Array.from({ length: count }, (_, index) => keptTurn("quote " + index)) });
+    const onScreen = side("conv", 30);
+    const whole = side("conv", 35);
+    expect(wholeChatTurns(onScreen, whole)).toBe(whole.turns);
+    expect(wholeChatTurns(onScreen, side("another", 35))).toBe(onScreen.turns);
+    expect(wholeChatTurns(onScreen, side("conv", 12))).toBe(onScreen.turns);
+    const unnamed = side(undefined, 30);
+    expect(wholeChatTurns(unnamed, side(undefined, 35))).toBe(unnamed.turns);
     // A list shows its beginning.
     expect([shortQuote("x".repeat(260)).length, shortQuote("x".repeat(400)).length, shortQuote("x".repeat(400)).endsWith("…")]).toEqual([260, 261, true]);
   });
