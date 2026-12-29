@@ -58,7 +58,10 @@ export interface PluginSettings {
   studioFolder: string;
   /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
   chatFolder: string;
-  /** Every 15 minutes the sidebar's chat and the chat note saved last are brought up to date from Gemini Notebook. */
+  /**
+   * Auto sync, off until the user turns it on: every 15 minutes the sidebar's chat and the chat note saved last
+   * are brought up to date from Gemini Notebook.
+   */
   chatSync: boolean;
   /** The order the Studio tab and the Sources tab list their items in; a list falls back to one it offers. */
   studioOrder?: string;
@@ -96,7 +99,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   outputLanguage: "",
   studioFolder: "",
   chatFolder: "",
-  chatSync: true,
+  chatSync: false,
   sourceFolder: "",
   notebookFolder: "Gemini Notebook",
   notebookInclude: INCLUDE_ALL,
@@ -120,7 +123,7 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   disabledSources: saved?.disabledSources ?? {},
   jobs: Array.isArray(saved?.jobs) ? saved.jobs : [],
   chats: saved?.chats ?? {},
-  chatSync: saved?.chatSync !== false,
+  chatSync: saved?.chatSync === true,
   chatNote: readSyncedChatNote(saved?.chatNote),
   lastNotebooks: saved?.lastNotebooks ?? {},
   notebookInclude: { ...INCLUDE_ALL, ...saved?.notebookInclude },

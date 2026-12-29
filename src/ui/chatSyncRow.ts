@@ -25,17 +25,24 @@ export const addSyncNow = (setting: Setting, plugin: ExtendLMPlugin, done?: () =
 };
 
 /**
- * In the dialog that asks where the entire chat is saved: what auto sync does, that only the chat note saved
- * last is kept in sync, and which note that is now.
+ * In the dialog that asks where the entire chat is saved: a switch for auto sync, with what it does and that
+ * only the chat note saved last is kept in sync. Switched on, it also says which note that is now. The switch
+ * starts as auto sync is set, and `changed` hears the choice; it counts when the chat is saved.
  */
-export const renderChatSyncRow = (container: HTMLElement, plugin: ExtendLMPlugin): void => {
+export const renderChatSyncRow = (container: HTMLElement, plugin: ExtendLMPlugin, on: boolean, changed: (on: boolean) => void): void => {
   const row = new Setting(container).setName(t("chat_sync_name"));
   row.settingEl.addClass("extendlm-chat-sync");
-  if (!plugin.settings.chatSync) {
-    row.setDesc(t("chat_sync_off"));
-    return;
-  }
   const note = plugin.settings.chatNote;
-  row.setDesc(t("chat_sync_dialog_desc") + " " + (note ? t("chat_sync_current", { path: note.path }) : t("chat_sync_none")));
-  if (note) addSyncNow(row, plugin);
+  const describe = (value: boolean): void => {
+    row.setDesc(t("chat_sync_dialog_desc") + (value ? " " + (note ? t("chat_sync_current", { path: note.path }) : t("chat_sync_none")) : ""));
+  };
+  describe(on);
+  // "Sync now" is for the note that is in sync already.
+  if (plugin.settings.chatSync && note) addSyncNow(row, plugin);
+  row.addToggle((toggle) =>
+    toggle.setValue(on).onChange((value) => {
+      changed(value);
+      describe(value);
+    }),
+  );
 };

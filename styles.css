@@ -445,10 +445,13 @@ button.extendlm-tab.is-active {
   gap: var(--size-4-1);
 }
 
+/* "Sources", "Include" and "@ File", with a little room around them between the buttons above and the field below. */
 .extendlm-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--size-2-2);
+  align-items: center;
+  gap: var(--size-4-2);
+  margin: var(--size-4-1) var(--size-2-2);
 }
 
 .extendlm-chip {

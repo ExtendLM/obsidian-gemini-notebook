@@ -41,10 +41,10 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   100,000 characters; send longer ones as sources.
 - **Import and sync linked notes.** On the Sources tab, use the download icon to select notebook notes and
   save them as Markdown. Use the two arrows to review changes in either direction. [How sync works](#syncing-notes).
-- **Choose the Google account.** The list at the top right of the sidebar shows the Google account in use.
-  Switching it switches the sidebar: each account comes back with the notebook it had. The arrows next to the
-  list read the accounts and their notebooks from your browser again, after you signed an account in or out
-  there or made a notebook in the browser.
+- **Choose the Google account.** The list at the top right of the sidebar shows the Google account in use. Switching
+  it switches the sidebar: each account comes back with the notebook it had. The arrows next to the list read the
+  accounts and their notebooks from your browser again, after you signed an account in or out there or made a
+  notebook in the browser. The gear next to them opens the plugin's settings.
 - **Choose or create a notebook.** The box under it shows the notebook in use: select it to pick another notebook
   of that account, or make a new one with the **+** next to it. The list of notebooks is read at most every
   five minutes; the arrows next to the box read it now, for a notebook you made or renamed in the browser. A
@@ -82,13 +82,13 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     at the folder of the note you have open, or at "Gemini Notebook" when no note is open. A folder name
     that does not exist yet is created. Switch on **Remember this folder** and later chats are saved there
     without asking. You can change or clear that folder under **Folder for saved chats** in the settings.
-  - **Auto sync.** The entire chat you saved last is kept in sync: every 15 minutes the questions and answers that
-    are new in Gemini Notebook are added to the end of that note, and what you wrote into the note stays. Only that
-    one note is kept in sync; saving the chat again moves auto sync to the new note. The same run brings the chat in
-    the sidebar up to date when the conversation went on in the browser. The dialog that asks where the chat goes
-    says which note is in sync and has **Sync now**; the plugin's settings have the same button and a switch to turn
-    auto sync off. A new chat in Gemini Notebook is another conversation and is not added, and a note you delete is
-    not made again.
+  - **Auto sync** is off until you turn it on: the dialog that asks where the chat goes has an **Auto sync** switch,
+    and the plugin's settings have the same one. Switched on, the entire chat you saved last is kept in sync: every
+    15 minutes the questions and answers that are new in Gemini Notebook are added to the end of that note, and what
+    you wrote into the note stays. Only that one note is kept in sync; saving the chat again moves auto sync to the
+    new note. The same run brings the chat in the sidebar up to date when the conversation went on in the browser.
+    The dialog also names the note that is in sync and has **Sync now**, as do the settings. A new chat in Gemini
+    Notebook is another conversation and is not added, and a note you delete is not made again.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
   video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini

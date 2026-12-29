@@ -294,7 +294,7 @@ try {
     await use("0");
     return { start, other, offered, work, cited, back, again, end: [plugin.settings.accountId, plugin.settings.notebook.id] };
   `);
-  assert.deepEqual(switching.start, { account: "0", notebook: "Journal", row: ["extendlm-account", "Read the Google accounts and notebooks from your browser again"] });
+  assert.deepEqual(switching.start, { account: "0", notebook: "Journal", row: ["extendlm-account", "Read the Google accounts and notebooks from your browser again", "Plugin settings"] });
   assert.deepEqual(switching.other, { account: "1", notebook: null, button: true, footer: false, notice: "Google account: Google account 2" });
   // Only the second account's notebook is offered, after the entry that makes a new one.
   assert.deepEqual([switching.offered.length, switching.offered[0], switching.offered[1].startsWith("Work")], [2, "+ New notebook…", true]);
@@ -1516,9 +1516,14 @@ try {
     // A folder of one's own, remembered for later.
     saveButton().click();
     dialog = await saveDialog();
-    // Next to where the note goes, the dialog says how it is kept in sync afterwards.
+    // Next to where the note goes, the dialog offers to keep it in sync afterwards: a switch that is off until
+    // it is turned on.
     const syncRow = dialog.querySelector(".extendlm-chat-sync");
-    const sync = { name: syncRow.querySelector(".setting-item-name").innerText, text: syncRow.querySelector(".setting-item-description").innerText, buttons: syncRow.querySelectorAll("button").length };
+    const syncSwitch = syncRow.querySelector(".checkbox-container");
+    const syncText = () => syncRow.querySelector(".setting-item-description").innerText;
+    const sync = { name: syncRow.querySelector(".setting-item-name").innerText, offAtFirst: !syncSwitch.classList.contains("is-enabled") && plugin.settings.chatSync === false, textOff: syncText(), buttons: syncRow.querySelectorAll("button").length };
+    syncSwitch.click();
+    sync.text = syncText();
     const input = dialog.querySelector('input[type="text"]');
     input.focus();
     input.value = FOLDER + "/Chats/";
@@ -1529,6 +1534,7 @@ try {
     const saved = await wait(() => notices().find((text) => /Saved the chat to/.test(text)), 15000);
     const file = await savedNote(null);
     sync.first = plugin.settings.chatNote?.path === file?.path;
+    sync.setting = plugin.settings.chatSync;
     const text = file ? await app.vault.read(file) : "";
     app.workspace.getLeaf(false).detach();
     // The next chat goes there without a question.
@@ -1564,9 +1570,12 @@ try {
   assert.ok(replaced.text.includes("> [!question]\n> Asked later in the browser?\n\nLater, yes."));
   assert.deepEqual(replaced.sync, {
     name: "Auto sync",
-    text: "This note is kept in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. No chat note is in sync yet.",
+    offAtFirst: true,
+    textOff: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync.",
     buttons: 0,
+    text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. No chat note is in sync yet.",
     first: true,
+    setting: true,
     second: true,
     afterSingle: true,
   });
@@ -1681,7 +1690,7 @@ try {
   assert.deepEqual(syncing, {
     shown: {
       name: "Auto sync",
-      text: "This note is kept in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. In sync now: PATH. Saving here moves auto sync to the new note.",
+      text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. In sync now: PATH. Saving here moves auto sync to the new note.",
       buttons: ["Sync now"],
     },
     seen: { spinner: true, waits: true },
@@ -1708,7 +1717,8 @@ try {
   `);
   assert.deepEqual(quietSync, { callouts: 38, last: true, notices: 0, kept: 38, sidebarLast: "Long question 38?", onDisk: true });
   // A new chat in Gemini Notebook is another conversation: the note and the sidebar keep theirs. A deleted
-  // note ends auto sync and is not made again. Switched off, the dialog says so.
+  // note ends auto sync and is not made again. Switched off, a saved chat is not kept in sync, and a switch
+  // that is turned on in a dialog that is then cancelled changes nothing.
   server.state.chats["nb-journal"] = { conversation_id: "conv-newer", turns: [browserTurn(1)] };
   const syncEnds = await inObsidian(`
     clearNotices();
@@ -1725,13 +1735,33 @@ try {
     plugin.settings.chatSync = false;
     const chatFolder = plugin.settings.chatFolder;
     plugin.settings.chatFolder = "";
-    [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
-    const dialog = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
-    plugin.settings.chatFolder = chatFolder;
-    const off = { text: dialog.querySelector(".extendlm-chat-sync .setting-item-description").innerText, buttons: dialog.querySelectorAll(".extendlm-chat-sync button").length };
-    [...dialog.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    const saveAll = () => [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
+    const saveDialog = () => wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    saveAll();
+    let dialog = await saveDialog();
+    let row = dialog.querySelector(".extendlm-chat-sync");
+    const off = { on: row.querySelector(".checkbox-container").classList.contains("is-enabled"), text: row.querySelector(".setting-item-description").innerText, buttons: row.querySelectorAll("button").length };
+    row.querySelector(".checkbox-container").click();
+    off.turnedOn = row.querySelector(".checkbox-container").classList.contains("is-enabled");
+    press(dialog, "Cancel");
     await wait(() => q(".modal").length === 0, 10000);
-    plugin.settings.chatSync = true;
+    off.afterCancel = plugin.settings.chatSync;
+    clearNotices();
+    saveAll();
+    dialog = await saveDialog();
+    const input = dialog.querySelector('input[type="text"]');
+    input.value = FOLDER + "/Chats";
+    input.dispatchEvent(new Event("input"));
+    press(dialog, "Save");
+    const saved = await wait(() => notices().find((item) => item.startsWith("Saved the chat to")), 20000);
+    off.savedLines = saved ? saved.split("\\n").length : 0;
+    off.record = plugin.settings.chatNote ?? null;
+    off.setting = plugin.settings.chatSync;
+    await sleep(500);
+    app.workspace.getLeaf(false).detach();
+    await app.workspace.getLeaf(false).openFile(note("Alpha"));
+    plugin.settings.chatFolder = chatFolder;
     await plugin.saveSettings();
     clearNotices();
     return { other, gone, off };
@@ -1740,7 +1770,7 @@ try {
   assert.deepEqual(syncEnds, {
     other: { notice: "Gemini Notebook has a newer chat. The note keeps the chat it was saved from.", same: true, sidebarLast: "Long question 38?", still: true },
     gone: { notice: "PATH is no longer in the vault, so auto sync stopped.", record: null, remade: false },
-    off: { text: "Auto sync is turned off in the plugin's settings, so this note stays as it is saved.", buttons: 0 },
+    off: { on: false, text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync.", buttons: 0, turnedOn: true, afterCancel: false, savedLines: 1, record: null, setting: false },
   });
   step("chat auto sync: Sync now and the timer add new questions to the chat note saved last and to the sidebar");
 
@@ -1802,6 +1832,21 @@ try {
   assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
   step("settings tab lists its rows");
+
+  // The gear at the top right of the sidebar opens Obsidian's settings on the plugin's tab.
+  const gear = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const buttons = [...view.querySelectorAll(".extendlm-account-row button")];
+    const button = buttons.find((item) => item.getAttribute("aria-label") === "Plugin settings");
+    button.click();
+    const open = await wait(() => app.setting.activeTab && app.setting.activeTab.id === "extendlm", 10000);
+    const rows = open ? app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name").length : 0;
+    app.setting.close();
+    await sleep(300);
+    return { last: buttons.indexOf(button) === buttons.length - 1, icon: !!button.querySelector("svg"), open: !!open, rows: rows > 0 };
+  `);
+  assert.deepEqual(gear, { last: true, icon: true, open: true, rows: true });
+  step("the gear next to the accounts opens the plugin's settings");
 
   const signedOut = await inObsidian(`
     await plugin.signOut();

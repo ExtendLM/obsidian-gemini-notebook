@@ -122,12 +122,15 @@ export class ChatView extends ItemView {
     root.addClass("extendlm-chat");
 
     // The Google account in use, at the top right: every action below works in it. The button reads the
-    // browser's accounts again, for one that was signed in or out since.
+    // browser's accounts again, for one that was signed in or out since; the gear opens the plugin's settings.
     const accountRow = root.createDiv({ cls: "extendlm-account-row" });
     this.accountEl = accountRow.createSpan({ cls: "extendlm-account" });
     const reloadAccounts = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("account_refresh") } });
     setIcon(reloadAccounts, "refresh-cw");
     this.registerDomEvent(reloadAccounts, "click", () => void this.loadAccounts(true));
+    const settings = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("settings_open") } });
+    setIcon(settings, "settings");
+    this.registerDomEvent(settings, "click", () => this.plugin.openSettings());
 
     const header = root.createDiv({ cls: "extendlm-chat-header" });
     // The notebook in use reads as a selector; the "+" next to it makes a new notebook.

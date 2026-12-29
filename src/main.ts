@@ -184,6 +184,14 @@ export default class ExtendLMPlugin extends Plugin {
     });
   }
 
+  /** Opens Obsidian's settings on this plugin's tab: the gear at the top of the sidebar. */
+  openSettings(): void {
+    // Obsidian's settings window is not part of its published API; where it is missing, nothing happens.
+    const settings = (this.app as unknown as { setting?: { open?: () => void; openTabById?: (id: string) => void } }).setting;
+    settings?.open?.();
+    settings?.openTabById?.(this.manifest.id);
+  }
+
   /** The kinds of Studio items with the options on offer now. */
   studioKinds(): readonly StudioKindInfo[] {
     return (this.studioKindList ??= studioKindsFrom(this.remoteStudio));
@@ -925,6 +933,8 @@ export default class ExtendLMPlugin extends Plugin {
     const notebook = await this.currentNotebook();
     // The entire chat of a conversation that Gemini Notebook knows can be kept in sync; one answer cannot.
     const entire = name === undefined && conversationId !== undefined;
+    // Auto sync as the dialog's switch leaves it; it starts as it is set, which is off until it was turned on.
+    let sync = this.settings.chatSync;
     let folder = rememberedFolder(this.settings.chatFolder);
     if (folder === null) {
       const choice = await chooseFolder(this.app, {
@@ -932,11 +942,21 @@ export default class ExtendLMPlugin extends Plugin {
         folder: this.openFolder(),
         folderDesc: t("chat_save_folder_desc"),
         rememberDesc: t("chat_save_remember_desc"),
-        // Where the note goes, and next to it how it is kept in sync afterwards.
-        more: entire ? (container) => renderChatSyncRow(container, this) : undefined,
+        // Where the note goes, and next to it whether it is kept in sync afterwards.
+        more: entire
+          ? (container) =>
+              renderChatSyncRow(container, this, sync, (on) => {
+                sync = on;
+              })
+          : undefined,
       });
       if (!choice) return null;
       folder = choice.folder;
+      // The switch counts once the chat is saved; backing out of the dialog changes nothing.
+      if (entire && sync !== this.settings.chatSync) {
+        this.settings.chatSync = sync;
+        await this.saveSettings();
+      }
       if (choice.remember) {
         this.settings.chatFolder = folderSetting(folder, false);
         await this.saveSettings();
