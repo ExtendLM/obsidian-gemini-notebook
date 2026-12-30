@@ -1,14 +1,17 @@
 # Obsidian plugin for Gemini Notebook (NotebookLM)
 
-**Gemini Notebook (NotebookLM) - ExtendLM** sends notes and files from your vault to your notebooks, lets you ask
-them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without
-leaving Obsidian.
+**Obsidian plugin for Gemini Notebook (NotebookLM)** sends notes and files from your vault to your notebooks, lets you ask
+them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without leaving Obsidian.
 
 **[Get the ExtendLM extension from the Chrome Web Store](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm)**
 
 > [!IMPORTANT]
-> **This plugin needs the ExtendLM browser extension.** It does nothing on its own: the extension in your
-> browser does the work in Gemini Notebook, and this plugin talks to it through the ExtendLM server.
+> **This plugin needs the ExtendLM browser extension.** The extension works with Gemini Notebook in your browser.
+> Your notebook content passes through ExtendLM’s MCP server only to carry out requests you authorize.
+> **ExtendLM keeps no permanent copy of your notebook content.** [How data is handled](#network-use-and-privacy)
+
+[Set up](#set-up) · [Sources and notes](#sources-and-notes) · [Chat](#chat) · [Studio](#studio) ·
+[Save a notebook](#save-a-notebook) · [Settings](#settings) · [Commands](#commands)
 
 ## What you need
 
@@ -20,21 +23,22 @@ leaving Obsidian.
 
 ## What it does
 
-Everything lives in one sidebar (the speech-bubble icon in the ribbon). At the top you choose the notebook and see
-whether your browser is connected. Below are three tabs, each using the sidebar's full height: **Sources**, **Chat**
-and **Studio**. Their actions are labelled buttons: **Send open file as source**, **Add files** and **Import
-folder** on the Sources tab, one button per kind of item on the Studio tab, and **@ File** next to the question box.
+Click the speech bubble in the ribbon to open the sidebar. Choose a Google account and notebook at the top,
+then use **Sources**, **Chat** or **Studio**. In a narrow sidebar, hover over an icon to see what it does.
 
 ![The sidebar next to a note, on the Chat tab: a question, its answer with citations, and the buttons to copy, insert or save it](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
 
-- **Send notes and files as sources.** The current note, a selection, several files, or a folder's notes. Each
-  becomes one source. **Add files** on the Sources tab lists the files of your vault to tick, with a search by
-  title, the types of file, the folders and an order, and sends the ticked ones. A file the notebook already has is
-  marked.
+### Sources and notes
+
+- **Send notes and files as sources.** Send the current note, selected text, several files, or a folder’s notes.
+  **Add files** lets you search the vault by title, filter by file type or folder, and sort the results.
+  Choosing a named folder includes its subfolders. Files already in the notebook are marked.
+  - **Send open file as source** sends the file you have open. With no file open, you choose one.
   - Besides notes: PDF, EPUB, Word (`.docx`), text and CSV files, images, and audio or video recordings.
     PowerPoint files are not accepted.
-  - Unchanged files are skipped. If a file has changed, the plugin lists the sources it will replace and asks
-    once before sending. It deletes each old source only after the new one uploads. Canceling stops the whole send.
+  - Unchanged files are skipped. If a file has changed, the plugin lists the sources it will replace, including
+    any parts Gemini Notebook split the upload into. It asks once before sending and removes the old sources
+    only after the new upload succeeds. Canceling stops the whole send.
   - `[[links]]` and `![[embeds]]` are sent as their text, and `%% comments %%` are left out.
   - Notes longer than 100,000 characters are uploaded as Markdown files.
   - Notes that ExtendLM's own "Export to Obsidian" wrote into the vault are not sent back (you can turn this off).
@@ -61,31 +65,54 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
   it switches the sidebar: each account comes back with the notebook it had. The arrows next to the list read the
   accounts and their notebooks from your browser again, after you signed an account in or out there or made a
   notebook in the browser. The gauge next to them shows the limits and the usage of that account's Gemini Notebook
-  plan: how many sources the notebook has of how many it takes, how many notebooks, and how much of the usage
-  windows is left. The gear opens the plugin's settings.
+  plan. You can check source and notebook counts against your limits. When available, the gauge also shows
+  the remaining five-hour and weekly allowances, reset times and which actions have reached a limit.
+  Use **Refresh** to check again. The gear opens the plugin's settings.
 - **Choose or create a notebook.** The box under it shows the notebook in use: select it to pick another notebook
   of that account, or make a new one with the **+** next to it. The list of notebooks is read at most every
   five minutes; the arrows next to the box read it now, for a notebook you made or renamed in the browser. A
   notebook you select shows its latest conversation from Gemini Notebook right away. Making a notebook keeps
   its dialog open, with a spinner, until Gemini Notebook has made it, and then tells you so.
-- **See and switch sources.** The Sources tab lists what is in the notebook. Above the list you can search by title,
-  show one type of source (PDF, web page, YouTube, note and so on) and sort by title; Gemini Notebook does not say
-  when a source was added, so there is no order by date. Each row has three icons: the eye shows the text Gemini
-  Notebook holds for it, the disk saves that text into the vault as a note (it asks for the folder, with **Remember
-  this folder**), and the arrow downloads it as a Markdown file to your computer. A source you sent from this vault
-  opens its own file instead. **Save several…** above the list opens a dialog where you tick sources and save them
-  all into one folder, each as a note. A source you switch off is left out of your questions and of the Studio items
-  you generate. The **Sources** link above the question field, in the Studio tab and in the Generate dialog opens
-  the same choice as a dialog, and says how many are in use.
+- **See and switch sources.** Search by title, filter by type, or sort by title or by date when dates are
+  available. The Sources and Studio tabs remember their sort orders separately. **Save several…** starts
+  with the tab’s current type and sort order so you can save a group of items to one folder.
+  - **Choose what the notebook uses.** The **Sources** link in Chat, Studio and the Generate dialog shows
+    how many sources are active. The choice is shared across these views and remembered per notebook.
+    To use only PDFs, for example, choose **Clear selection**, filter by PDF, click **Select visible**, then
+    **Save**. You can combine several filters by repeating **Select visible** before saving.
+  - A source sent from this vault opens its original file. For other sources, the disk saves the text as a
+    note and the arrow downloads a Markdown file to your computer. **Remember this folder** lets you skip
+    the folder prompt on later saves.
+  - **Save several…** skips sources already saved in the destination folder. It checks the
+    `notebooklm_id` property, so renaming a note in that folder won’t create a duplicate.
+  - The eye opens a text preview with **Save to vault as a note**, **Download as Markdown** and, for a web page,
+    **Open the original**. Save a long source to read its full text. The Markdown includes the source ID and
+    the original URL when available.
+  - Only ready sources can contribute to answers and Studio items. The list also labels sources that are
+    **Processing** or **Failed**, and marks notebook notes with **Note**.
+  - Hovering a title shows it in full. While a source is being saved, its save icon turns into a spinner, and
+    while the list is read the tab shows one too.
+
+### Chat
+
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your note,
   with its question above it, or copy it. Inserting an answer the note already has asks first. Above the question
   field, **Insert entire chat into note** puts the whole conversation into the note and **Save entire chat** saves
   it as a note of its own. The sidebar keeps the newest 30 questions of a conversation; for a longer one the two
   buttons read the earlier ones from Gemini Notebook first, with a spinner on the button. Gemini Notebook answers in
   the language of your question.
-  - Click a citation number or its name to see the text the answer cites. Only that text is shown: no note or
-    file is opened, and for a source that came from this vault the dialog says where it is. Inserting an
-    answer includes Obsidian links for matching citations.
+  - **Ask about selected text.** Highlight a passage in the editor, right-click and choose **Ask notebook
+    about selection**. Chat opens with the passage in a draft. Edit the question before sending it.
+  - Press **Enter** to ask or **Shift+Enter** for a new line. **Cancel** puts the question back in the
+    input box. If a request fails, **Try again** resends the question.
+  - Click a citation number or its name to read the cited passage and see the vault path when available.
+    **Copy** in the citation dialog copies just the passage. **Copy** under the answer includes the answer
+    and its numbered source titles. Inserting an answer includes Obsidian links for matching citations.
+  - The plugin converts inline and display math in answers to Obsidian’s math syntax and preserves code spans
+    and fenced code blocks.
+  - **Insert into note** writes at the cursor or replaces selected text in the editor. In reading view it
+    appends to the end of the note. Hover over the buttons for a reminder.
+  - **New chat** asks before clearing the conversation from the sidebar. Gemini Notebook keeps its own history.
   - Optionally include the note you have open, and add other vault files with **@ File** or by typing `@`: they
     are added to the notebook before the question is asked. The same confirmation applies to replacements.
     Canceling keeps your question in the input box. Including the open note is off by default.
@@ -110,9 +137,18 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
     dialog. Once a chat note is in sync, a small icon after **Save entire chat** shows it, lit while auto sync is
     on: it opens a dialog that names the note, with the same switch, **Sync now** and **Open note**. A new chat in
     Gemini Notebook is another conversation and is not added, and a note you delete is not made again.
-- **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
-  infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
-  video's visual style, a quiz's question types and images, and the review step for videos and slide decks.
+
+### Studio
+
+- **Generate Studio items.** Choose the item type in the Studio tab or switch it inside the dialog.
+  The options scroll while the **Generate** button stays visible.
+  - **Choose sources** shows how many sources the item will use. **Instructions** are required for reports
+    and optional for other items. **Language** starts with the last language you used. The available
+    languages and options adapt to the format you choose.
+  - If you request a review, open Studio in Gemini Notebook in your browser to review the video’s producer
+    notes or the slide deck’s outline. The item shows **Waiting for review** until you complete that step.
+  - The status line counts pending items. The plugin checks them every 30 seconds. To check immediately,
+    run **Check Studio items that are being made** from the command palette.
   - **Save to folder** is on by default. Each item type remembers its own switch and folder. Turn it off to
     keep the result in Studio and use **Save to vault** later if you want a local copy. Turning it back on
     restores your folder. With saving on, a blank folder means the vault root.
@@ -122,27 +158,53 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
     new board and keeps your edits to previous copies.
-  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, or delete
-    it from the notebook. The list can be searched by title, narrowed to one type of item and sorted: newest, oldest
-    or A–Z. **Save several…** opens a dialog where you tick finished items and save them all into one folder; it
-    says which ones the vault already has, and has the same lists of types and orders. While an item is being saved,
-    its row shows a spinner and its buttons wait. Opening a file that is already open goes to its tab. A saved item
-    can be saved once more into another folder.
+  - Search Studio by title, filter by type, or sort by newest, oldest or A–Z. **Save several…** lets you
+    save finished items to one folder and marks items already in the vault. A spinner appears while an item
+    saves and its buttons are temporarily disabled. Failed generations show **Failed**.
+  - **Open** switches to the file’s tab if it’s already open. **Save a copy to another folder** keeps the
+    previous file and makes the new copy the one that **Open** shows. Deleting an item from the notebook
+    asks for confirmation and leaves your vault copy intact.
   - An item you made in the browser has no folder yet, so saving it asks for one, starting at the folder of
     the note you have open. Switch on **Remember this folder** and the dialog starts with that folder from then
     on. This sets **Folder for Studio files**, the default for item types without their own folder choice.
-- **Save a whole notebook into the vault.** The folder icon beside the notebook selector, or the command
-  **Save notebook to vault**, writes the notebook as a folder of notes, laid out like the ExtendLM extension's
-  export to Obsidian:
-  - An index note with properties and links to everything below.
-  - `Sources/` with the full text of each source, `Notes/`, `Studio/` (audio, video, slides and
-    infographics go to `Studio/attachments/` and are embedded from a note) and `Chat/Chat.md` with the last
-    chat, where citation numbers link to the sources.
-  - You choose the folder and the parts. Sources and notes you sent from this vault are linked, not copied.
-  - Saving again updates what changed in Gemini Notebook, never overwrites a file you edited in Obsidian,
-    writes a deleted file again and deletes nothing.
+
+| Generate in Obsidian | Options in the dialog | Saved format |
+|---|---|---|
+| Audio overview | Deep dive, Brief or Immersive, with duration in minutes for Immersive | M4A |
+| Video overview | Explainer or Short, visual style for explainers, producer notes review | MP4 |
+| Report | Briefing document, study guide, blog post or custom instructions | Markdown |
+| Quiz | Question count, difficulty, images and question types | Markdown |
+| Flashcards | Card count and difficulty | Markdown |
+| Mind map | Topic instructions | Markdown with a Mermaid diagram, plus optional Canvas |
+| Slide deck | Detailed deck or presenter slides, length and outline review | PDF |
+| Infographic | Orientation, visual style and level of detail | PNG |
+
+You can also use **Save to vault** on existing data tables and comics from Gemini Notebook.
+The plugin saves tables as CSV and comics as PDF.
+
+### Save a notebook
+
+- **Save a whole notebook into the vault.** Use the folder icon beside the notebook selector or the
+  **Save notebook to vault** command. Choose **Sources**, **Notes**, **Studio**, **Media files** and
+  **Chat** independently. The plugin remembers your folder and which parts you selected.
+  - An index note links to the selected content in `Sources/`, `Notes/`, `Studio/` and `Chat/`.
+    The export includes full source text and embeds media from `Studio/attachments/` in Studio notes.
+    In `Chat/Chat.md`, citation numbers link to the sources.
+  - The index links to the original vault files for sources and notes you sent from this vault.
+    Data tables in a whole-notebook export become Markdown tables.
+  - The progress notice has a **Stop** button. Files already written stay in the vault. The summary counts
+    new, updated and unchanged files and reports any failures or local edits it preserved.
+  - Saving again updates changed items, preserves files you edited in Obsidian and recreates missing files.
+    It never deletes vault files. Choosing a different destination starts a separate copy.
+
+### Connection and language
+
 - **Know what is going on.** The status line shows whether you are signed in and whether the extension in your
-  browser is connected. When something fails, the message says what happened and what to do.
+  browser is connected. When it is not, the line has **Check again** and a link to the **Setup guide**. When
+  something fails, the message says what happened and what to do.
+- **English, German, Spanish, French and Chinese (Simplified)**, following Obsidian's language.
+
+## Screenshots
 
 Sending a note from the file menu, with the Sources tab open in the sidebar:
 
@@ -155,7 +217,6 @@ The Studio tab, and the dialog one of its buttons opens:
 A whole notebook saved into the vault, with its index note open:
 
 ![The file explorer with a saved notebook's folder (Chat, Notes, Sources, Studio) and the index note with its properties and links](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/save-notebook.png)
-- **English, German, Spanish, French and Chinese (Simplified)**, following Obsidian's language.
 
 ## Set up
 
@@ -193,6 +254,26 @@ Sync runs on demand and covers note contents only. Renaming a file in Obsidian k
 notebook titles, uploaded sources and deletions do not sync. A missing copy is never deleted on the other side.
 An interrupted batch leaves completed changes in place. Run sync again to review what remains.
 
+## Settings
+
+Under **Settings → Gemini Notebook (NotebookLM) - ExtendLM**. The gear at the top right of the sidebar opens them.
+
+| Setting | What it does |
+|---|---|
+| Requires the ExtendLM browser extension | Says what the plugin needs: the extension in your browser, signed in, with MCP enabled. |
+| ExtendLM account | Sign in or out. Shows whether this vault is signed in. |
+| Browser connection | Checks that the ExtendLM extension in your browser is reachable. |
+| Notebook | Chooses the notebook in use. |
+| Include the active note when asking | Adds the open note as a source before each question. Off at first. |
+| Keep the chat between sessions | Keeps questions and answers in the sidebar after a restart, as plain text in the plugin's data file. On at first. |
+| Folder for Studio files | The folder Studio files start with until an item type has its own. Blank uses the open note's folder, or "Gemini Notebook" when no note is open. |
+| Folder for saved chats | The folder that saving the entire chat starts with. A single question and answer is saved there without asking. |
+| Folder for saved sources | Where **Save to vault as a note** puts a source. Blank asks each time. |
+| Folder for saved notebooks | Where **Save notebook to vault** puts a notebook's folder. "Gemini Notebook" at first. |
+| Skip notes exported by ExtendLM | Notes that ExtendLM's Export to Obsidian wrote into the vault are not sent back. On at first. |
+
+Turn on **Auto sync** in **Import folder** or when saving an entire chat. The two switches work independently.
+
 ## Commands
 
 | Command | What it does |
@@ -211,13 +292,25 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 | Send selection to notebook as a note | Sends the selected text as its own note. |
 | Choose notebook | Picks a notebook of the Google account in use, or makes a new one. |
 | Generate a Studio item | Opens the dialog for making an audio overview, a report, a mind map and so on. |
-| Check Studio items that are being made | Looks now whether items you started are ready, and saves them. |
+| Check Studio items that are being made | Checks pending items now. Only items started with **Save to folder** enabled are saved automatically. |
 | Check connection | Tells you whether the extension in your browser is reachable. |
 | Sign in / Sign out | Connects or disconnects this vault. |
 
-Files and folders in the file explorer, and selected text in the editor, have the same actions in their menus.
+### Right-click menus
+
+- **File explorer.** Right-click a file or a selection of files to send them as sources. Markdown notes can
+  also be sent as notebook notes. Selecting a folder includes its Markdown notes in all subfolders.
+  Use **Import folder** in the sidebar to include supported attachments or enable auto sync.
+- **Editor.** Right-click selected text to send just that passage as a source or notebook note, or choose
+  **Ask notebook about selection** to use it in a draft question.
 
 ## Network use and privacy
+
+Your notebook content passes through ExtendLM’s Model Context Protocol (MCP) server between Obsidian
+and the browser extension. **ExtendLM does not keep a permanent copy of your notebook content.**
+The service can hold uploads, exports and task results temporarily to complete a transfer or deliver a
+response. Files you save in Obsidian stay in your vault, and items you add to Gemini Notebook remain
+in your Google account.
 
 - **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions,
   `api.extendlm.com` for signing in, and `extendlm.com` for one small file (see "Studio options" below). It
@@ -241,18 +334,20 @@ Files and folders in the file explorer, and selected text in the editor, have th
   with that request. The file is data, never code: a list of option names and values that the plugin checks
   before use, and without it the options built into the plugin are used. Its format is described in
   [docs/studio-config.md](docs/studio-config.md).
-- **Server records.** The ExtendLM server keeps a record of the actions it runs for you. See ExtendLM's
-  [privacy policy](https://extendlm.com/privacy).
+- **Connection records.** ExtendLM may retain limited account, authorization and security records to
+  manage access. You can revoke the plugin’s access or disable MCP in the extension’s settings. Revoking
+  access leaves files already saved in your vault intact. See
+  [MCP connections in ExtendLM’s privacy policy](https://extendlm.com/privacy#mcp).
 - **No analytics.** The plugin collects no telemetry and shows no ads.
 - **Signing in.** While you sign in, the plugin listens on `127.0.0.1` (this computer only, a random port) for
   the browser's answer, and stops as soon as it arrives or you cancel.
-- **What is stored.** The sign-in tokens are kept in Obsidian's secret storage, not in your vault's files. The
-  plugin's `data.json` holds the chosen notebook, your options, which file became which source or note (so a
-  changed one can replace it), hashes of uploaded text and both versions of linked notes, the
-  sources you switched off, and the Studio items you started. With "Keep the
-  chat between sessions" on, it also holds your recent questions, answers, quotes and citation IDs as plain text. "New chat" clears
-  them, and so does turning the option off.
-- **Files outside the vault.** None are read or written.
+- **Local storage.** Obsidian’s secret storage holds sign-in tokens. The plugin’s `data.json` in your vault
+  records your settings, notebook choices, linked file paths and IDs, content hashes, source selections,
+  sync and export progress, and Studio jobs. With **Keep the chat between sessions** enabled, it also stores
+  recent questions, answers, quotes and citation IDs as plain text. **New chat** clears the current conversation.
+  Turning the setting off clears saved sidebar chats.
+- **Files outside the vault.** **Download as Markdown** uses Obsidian’s download dialog to save a source
+  wherever you choose. **Save to vault as a note** writes to the vault.
 
 ## Development
 
