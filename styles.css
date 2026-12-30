@@ -870,8 +870,8 @@ button.extendlm-sources-link:hover {
   padding: var(--size-4-2);
 }
 
-/* A dialog that lists things to tick: the list scrolls by itself, so the filters above it and the buttons below
-   it stay where they are however long the list is. */
+/* Only the Studio fields or the selection list scroll, keeping the dialog actions in view. */
+.modal.extendlm-generate-modal .modal-content,
 .modal.extendlm-list-modal .modal-content {
   display: flex;
   flex-direction: column;
@@ -879,8 +879,16 @@ button.extendlm-sources-link:hover {
   overflow: hidden;
 }
 
+.extendlm-generate-footer,
 .modal.extendlm-list-modal .modal-content > * {
   flex: none;
+}
+
+.extendlm-generate-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--size-4-2);
 }
 
 .modal.extendlm-list-modal .modal-content > .extendlm-note-list {

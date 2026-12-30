@@ -46,6 +46,7 @@ export class GenerateModal extends Modal {
 
   override onOpen(): void {
     this.setTitle(t("generate_title"));
+    this.modalEl.addClass("extendlm-generate-modal");
     this.render();
     // The dialog does not wait for the list of sources: the line that counts them follows when it is read.
     void this.countSources();
@@ -192,8 +193,8 @@ export class GenerateModal extends Modal {
   }
 
   private render(): void {
-    const el = this.contentEl;
-    el.empty();
+    this.contentEl.empty();
+    const el = this.contentEl.createDiv({ cls: "extendlm-generate-body" });
     const sources = el.createEl("p", { cls: "extendlm-muted extendlm-generate-sources" });
     this.sourcesEl = sources;
     this.sourcesTextEl = sources.createSpan();
@@ -237,7 +238,7 @@ export class GenerateModal extends Modal {
         text.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
         new FolderSuggest(this.app, text.inputEl);
       });
-    new Setting(el).addButton((button) => {
+    new Setting(this.contentEl).setClass("extendlm-generate-footer").addButton((button) => {
       this.generateButton = button;
       button
         .setButtonText(t("generate_button"))

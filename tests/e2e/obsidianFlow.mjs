@@ -974,6 +974,16 @@ try {
     otherDialogs.videoShort = between(rowNames(), "What to make", "Instructions");
     otherDialogs.shortLanguage = { ...languageState(), last: [...languageSelect().options].slice(-3).map((option) => option.text), thai: [...languageSelect().options].some((option) => option.value === "th") };
     await pick("What to make", "quiz");
+    // In a short window the fields scroll, while Generate stays in view.
+    genDialog.style.maxHeight = "360px";
+    const fields = genDialog.querySelector(".extendlm-generate-body");
+    const generate = genDialog.querySelector("button.mod-cta");
+    const beforeScroll = generate.getBoundingClientRect();
+    fields.scrollTop = fields.scrollHeight;
+    const afterScroll = generate.getBoundingClientRect();
+    otherDialogs.fixedFooter = fields.scrollTop > 0 && beforeScroll.top === afterScroll.top
+      && afterScroll.top >= fields.getBoundingClientRect().bottom && afterScroll.bottom <= genDialog.getBoundingClientRect().bottom;
+    genDialog.style.removeProperty("max-height");
     otherDialogs.quiz = between(rowNames(), "What to make", "Instructions").slice(2);
     otherDialogs.quizCount = between(rowNames(), "What to make", "Instructions")[0];
     otherDialogs.quizTypes = [...genDialog.querySelectorAll(".extendlm-option-several label")].map((label) => label.innerText.trim() + ":" + label.querySelector("input").checked);
@@ -1052,6 +1062,7 @@ try {
     thai: { count: 80, chosen: "ไทย" },
     videoShort: ["Format", "Review producer notes"],
     shortLanguage: { count: 72, chosen: "English", last: ["English (Australia)", "English (India)", "English (United Kingdom)"], thai: false },
+    fixedFooter: true,
     quiz: ["Include images", "Question types"],
     quizCount: "Number of questions",
     quizTypes: ["Multiple choice:true", "Multiple select:true", "Fill in the blank:false", "Short answer:false"],
