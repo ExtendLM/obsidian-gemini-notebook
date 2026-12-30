@@ -1,12 +1,11 @@
 # Obsidian plugin for Gemini Notebook (NotebookLM)
 
-**Obsidian plugin for Gemini Notebook (NotebookLM)** sends notes and files from your vault to your notebooks, lets you ask
-them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without leaving Obsidian.
+**Obsidian plugin for Gemini Notebook (NotebookLM)** sends notes and files from your vault to your notebooks, lets you ask them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without leaving Obsidian. Supports auto-sync.
 
 > [!IMPORTANT]
 > **This plugin needs the [ExtendLM browser](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm) extension.** The extension works with Gemini Notebook in your browser.
 > Your notebook content passes through ExtendLM’s MCP server only to carry out requests you authorize.
-> **ExtendLM keeps no permanent copy of your notebook content.** [How data is handled](#network-use-and-privacy)
+> **ExtendLM does NOT store any content from your notebooks on its servers. All requests only pass-through the servers.** [How data is handled](#network-use-and-privacy)
 
 **[Get the ExtendLM extension from the Chrome Web Store](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm)**
 
