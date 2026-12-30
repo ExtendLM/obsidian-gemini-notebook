@@ -1949,17 +1949,26 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   /**
-   * The folder an existing Studio item is saved to: the one chosen when it was started here, else the folder
-   * for Studio files, else the user is asked; null when they back out.
+   * The folder an existing Studio item is saved to: the one chosen when it was started here, else the user is
+   * asked; null when they back out. The dialog shows also when a folder for Studio files is remembered: it
+   * starts with that folder, its switch on.
    */
   private async itemFolder(artifactId: string, title: string): Promise<string | null> {
     const job = this.tracker.jobFor(artifactId);
     if (job) return job.folder;
-    if (rememberedFolder(this.settings.studioFolder) !== null) return this.studioFolder();
-    const choice = await chooseFolder(this.app, { title, folder: this.openFolder(), folderDesc: t("studio_save_folder_desc"), rememberDesc: t("studio_save_remember_desc") });
+    const remembered = rememberedFolder(this.settings.studioFolder);
+    const choice = await chooseFolder(this.app, {
+      title,
+      folder: remembered ?? this.openFolder(),
+      folderDesc: t("studio_save_folder_desc"),
+      rememberDesc: t("studio_save_remember_desc"),
+      remembered: remembered !== null,
+    });
     if (!choice) return null;
-    if (choice.remember) {
-      this.settings.studioFolder = folderSetting(choice.folder, false);
+    // The folder is remembered as the switch was left: switched off, a remembered one is forgotten.
+    const setting = rememberedAfter(choice.folder, choice.remember);
+    if (setting !== this.settings.studioFolder) {
+      this.settings.studioFolder = setting;
       await this.saveSettings();
     }
     return choice.folder;

@@ -884,7 +884,8 @@ try {
   assert.deepEqual(canvas, { path: panels.job.path.replace(/\.md$/, ".canvas"), nodes: 4, edges: 3, original: panels.job.path });
   step("save a separate editable Canvas from an existing mind map");
 
-  // Items that were made in the browser have no folder yet: saving one asks, and a remembered folder serves the next.
+  // Items that were made in the browser have no folder yet: saving one asks, and the next dialog starts with a
+  // folder that was remembered.
   const browserItems = [
     { id: "art-browser-1", title: "Browser report", kind: "report", lifecycle: "ready", checks: 0 },
     { id: "art-browser-2", title: "Second report", kind: "report", lifecycle: "ready", checks: 0 },
@@ -916,9 +917,13 @@ try {
     press(dialog, "Save");
     const first = await savedTo("Browser report");
     const setting = plugin.settings.studioFolder;
-    // The next one goes there without a question. While it is downloaded, its row turns and its buttons wait.
+    // The next one asks again: the dialog starts with the remembered folder, its switch on. While the item is
+    // downloaded, its row turns and its buttons wait.
     await slowDownloads(1500);
     (await row("Second report")).querySelector('[aria-label="Save to vault"]').click();
+    dialog = await saveDialog();
+    const askedAgain = { folder: dialog.querySelector('input[type="text"]').value, remembers: dialog.querySelector(".checkbox-container").classList.contains("is-enabled") };
+    press(dialog, "Save");
     const turning = await wait(() => [...view.querySelectorAll(".extendlm-artifact.is-saving")].find((el) => el.innerText.includes("Second report")), 10000);
     const whileSaving = turning ? { play: view.querySelectorAll('.extendlm-artifact [aria-label="Play"]').length + view.querySelectorAll("audio").length, hover: turning.querySelector(".extendlm-artifact-title").getAttribute("title") === turning.querySelector(".extendlm-artifact-title").textContent, spinner: !!turning.querySelector('.extendlm-artifact-actions [aria-label="Save to vault"] .extendlm-spinner'), saveIcon: !!turning.querySelector('.extendlm-artifact-actions [aria-label="Save to vault"] svg'), kindIcon: !!turning.querySelector(".extendlm-artifact-icon svg") && !turning.querySelector(".extendlm-artifact-icon .extendlm-spinner"), line: turning.querySelector(".extendlm-muted").innerText, buttons: [...turning.querySelectorAll(".extendlm-artifact-actions button")].map((button) => button.getAttribute("aria-label") + ":" + button.disabled), others: [...view.querySelectorAll(".extendlm-artifact:not(.is-saving) .extendlm-artifact-actions button")].some((button) => button.disabled) } : null;
     const second = await savedTo("Second report");
@@ -1020,11 +1025,12 @@ try {
     await plugin.saveSettings();
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { shown, backedOut, first, setting, second, asked, text, whileSaving, afterSaving, reopening, filtering, copying, audioDialog, otherDialogs, atOnce };
+    return { shown, backedOut, first, setting, askedAgain, second, asked, text, whileSaving, afterSaving, reopening, filtering, copying, audioDialog, otherDialogs, atOnce };
   `);
   server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !browserItems.includes(artifact));
   assert.deepEqual(studioSave.shown, { title: "Save to vault", folder: FOLDER });
   assert.deepEqual([studioSave.backedOut, studioSave.setting, studioSave.asked], [0, FOLDER + "/Studio", 0]);
+  assert.deepEqual(studioSave.askedAgain, { folder: FOLDER + "/Studio", remembers: true });
   assert.deepEqual([studioSave.first, studioSave.second], [FOLDER + "/Studio/Browser report.md", FOLDER + "/Studio/Second report.md"]);
   assert.ok(studioSave.text.includes("Made by the fake server."));
   // The ring stands where the save icon was; the item keeps its own icon.

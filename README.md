@@ -126,9 +126,8 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
     its row shows a spinner and its buttons wait. Opening a file that is already open goes to its tab. A saved item
     can be saved once more into another folder.
   - An item you made in the browser has no folder yet, so saving it asks for one, starting at the folder of
-    the note you have open. Switch on **Remember this folder** and later Studio files go there without
-    asking; it is the **Folder for Studio files** in the settings, which also starts the dialog for a new
-    item.
+    the note you have open. Switch on **Remember this folder** and the dialog starts with that folder from then
+    on; it is the **Folder for Studio files** in the settings, which also starts the dialog for a new item.
 - **Save a whole notebook into the vault.** The folder icon beside the notebook selector, or the command
   **Save notebook to vault**, writes the notebook as a folder of notes, laid out like the ExtendLM extension's
   export to Obsidian:
