@@ -306,14 +306,11 @@ Turn on **Auto sync** in **Import folder** or when saving an entire chat. The tw
 ## Network use and privacy
 
 Your notebook content passes through ExtendLM’s Model Context Protocol (MCP) server between Obsidian
-and the browser extension. **ExtendLM does not keep a permanent copy of your notebook content.**
-The service can hold uploads, exports and task results temporarily to complete a transfer or deliver a
-response. Files you save in Obsidian stay in your vault, and items you add to Gemini Notebook remain
-in your Google account.
+and the browser extension. **ExtendLM does not keep a copy of your notebook content.**
+Files you save in Obsidian stay in your vault, and items you add to Gemini Notebook remain in your Google account.
 
 - **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions,
-  `api.extendlm.com` for signing in, and `extendlm.com` for one small file (see "Studio options" below). It
-  never contacts Google itself.
+  `api.extendlm.com` for signing in, and `extendlm.com` for one small configuration file (see "Studio options" below). It   never contacts Google itself.
 - **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
   choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
   extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come
