@@ -35,6 +35,7 @@ import { renderChatSyncRow } from "./ui/chatSyncRow";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm, showMessage } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
+import { showImportingDialog } from "./ui/importingModal";
 import { showLimitsDialog } from "./ui/limitsModal";
 import { pickSources } from "./ui/sourceSelectModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
@@ -121,6 +122,27 @@ const notesIn = (folder: TFolder): TFile[] => {
   });
   return notes;
 };
+
+/** Files that are being sent to a notebook right now: what the Sources tab's "Importing…" and its dialog show. */
+export interface ImportRun {
+  /** The folder that is imported or kept in sync; none when the files were picked. */
+  folder?: string;
+  notebook: string;
+  /** The file that is being sent, counted from 1; 0 before the first. */
+  index: number;
+  total: number;
+  title: string;
+  /** Stop was pressed. */
+  stopping: boolean;
+  stop: () => void;
+}
+
+/** One folder's files on their way, over the batches they go in. */
+interface FolderSending {
+  abort: AbortController;
+  run: ImportRun | null;
+  sent: number;
+}
 
 export default class ExtendLMPlugin extends Plugin {
   override settings: PluginSettings = readSettings(DEFAULT_SETTINGS);
@@ -296,6 +318,66 @@ export default class ExtendLMPlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
       if (leaf.view instanceof ChatView) leaf.view.syncChanged();
     }
+  }
+
+  // What is being sent right now
+
+  private readonly imports: ImportRun[] = [];
+  private readonly importListeners = new Set<() => void>();
+
+  importsNow(): readonly ImportRun[] {
+    return this.imports;
+  }
+
+  /** Tells the listener whenever what is being sent changes; the function it returns ends that. */
+  onImportsChanged(listener: () => void): () => void {
+    this.importListeners.add(listener);
+    return () => {
+      this.importListeners.delete(listener);
+    };
+  }
+
+  /** Stops what is being sent: what went through stays in the notebook, the rest is not sent. */
+  stopImports(): void {
+    for (const run of this.imports) {
+      if (run.stopping) continue;
+      run.stopping = true;
+      run.stop();
+    }
+    this.importsChanged();
+  }
+
+  /** The dialog that says what is being sent right now, with Stop. */
+  showImporting(): void {
+    showImportingDialog(this.app, this);
+  }
+
+  private beginImport(notebook: string, total: number, stop: () => void, folder?: string): ImportRun {
+    const run: ImportRun = { folder, notebook, index: 0, total, title: "", stopping: false, stop };
+    this.imports.push(run);
+    this.importsChanged();
+    return run;
+  }
+
+  private importProgress(run: ImportRun, index: number, total: number, title: string): void {
+    run.index = index;
+    run.total = total;
+    run.title = title;
+    this.importsChanged();
+  }
+
+  private endImport(run: ImportRun): void {
+    const at = this.imports.indexOf(run);
+    if (at < 0) return;
+    this.imports.splice(at, 1);
+    this.importsChanged();
+  }
+
+  private importsChanged(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
+      if (leaf.view instanceof ChatView) leaf.view.importsChanged();
+    }
+    for (const listener of this.importListeners) listener();
   }
 
   private refreshStatus(): void {
@@ -889,6 +971,8 @@ export default class ExtendLMPlugin extends Plugin {
     const abort = new AbortController();
     const confirmSend = this.sendConfirmation(notebook, items.length, kind, picked);
     const progress: { notice?: Notice; label?: HTMLElement } = {};
+    // The Sources tab says that files are on their way, and can stop them.
+    const run = this.beginImport(notebookLabel(notebook, t("notebook_untitled")), items.length, () => abort.abort());
     try {
       return await this.withAccess(async () => {
         const report = await this.sync.send(await this.target(notebook), items, {
@@ -905,6 +989,7 @@ export default class ExtendLMPlugin extends Plugin {
             const text = t("send_progress", { index, total, title });
             progress.label?.setText(text);
             this.setActivity(text);
+            this.importProgress(run, index, total, title);
           },
         });
         // Signing in or approving is asked for once by withAccess, which then runs this again; what went
@@ -914,6 +999,7 @@ export default class ExtendLMPlugin extends Plugin {
         return report;
       });
     } finally {
+      this.endImport(run);
       progress.notice?.hide();
       this.setActivity(null);
       this.sourcesCache = null;
@@ -1426,21 +1512,35 @@ export default class ExtendLMPlugin extends Plugin {
       let said = false;
       // The sources of a notebook are counted once, for all the folders that go to it.
       const counts = new Map<string, number>();
+      let stopped = false;
       for (const watch of folders) {
         const whole = watch === imported;
-        let run = await this.syncWatchedFolder(watch, asked, whole, counts);
-        said ||= run.said;
-        // A folder that is being imported goes to its end, not a batch at each look.
-        while (whole && run.added > 0 && run.left > 0) {
-          run = await this.syncWatchedFolder(watch, asked, whole, counts);
+        // What is sent shows in the Sources tab while it goes, and can be stopped there.
+        const sending: FolderSending = { abort: new AbortController(), run: null, sent: 0 };
+        try {
+          let run = await this.syncWatchedFolder(watch, asked, whole, counts, sending);
           said ||= run.said;
+          // A folder that is being imported goes to its end, not a batch at each look.
+          while (whole && run.added > 0 && run.left > 0 && !sending.abort.signal.aborted) {
+            run = await this.syncWatchedFolder(watch, asked, whole, counts, sending);
+            said ||= run.said;
+          }
+          waiting += run.waiting;
+        } finally {
+          if (sending.run) this.endImport(sending.run);
         }
-        waiting += run.waiting;
+        // Stopped: the folders that follow wait for the next look.
+        stopped = sending.abort.signal.aborted;
+        if (stopped) break;
       }
       if (!once) this.watchWaiting = waiting;
-      if (asked && !said) new Notice(waiting > 0 ? tCount("watch_state_waiting", waiting) : t(once ? "watch_now_none" : "watch_all_idle"));
+      if (asked && !said && !stopped) new Notice(waiting > 0 ? tCount("watch_state_waiting", waiting) : t(once ? "watch_now_none" : "watch_all_idle"));
     } catch (error) {
-      if (asked) {
+      if (isMcpError(error) && error.kind === "cancelled") {
+        // Stopped: what went through is in the notebook, and the rest stays where it is.
+        this.sourcesCache = null;
+        this.refreshViews("sources");
+      } else if (asked) {
         this.report(error);
       } else {
         // The browser is away, or the server: the folders are looked at again later, not every half minute.
@@ -1455,7 +1555,7 @@ export default class ExtendLMPlugin extends Plugin {
    * One folder's turn: a batch of its new files. Says how many were added, how many are left for the next
    * turn, how many still wait to be whole, and whether a notice was shown.
    */
-  private async syncWatchedFolder(watch: WatchedFolder, asked: boolean, all: boolean, counts: Map<string, number>): Promise<{ waiting: number; said: boolean; added: number; left: number }> {
+  private async syncWatchedFolder(watch: WatchedFolder, asked: boolean, all: boolean, counts: Map<string, number>, sending: FolderSending): Promise<{ waiting: number; said: boolean; added: number; left: number }> {
     if (!this.app.vault.getFolderByPath(watch.folder)) {
       // The folder was deleted: there is nothing left to keep in sync.
       this.settings.watches = this.settings.watches.filter((other) => other !== watch);
@@ -1480,8 +1580,16 @@ export default class ExtendLMPlugin extends Plugin {
         const file = byPath.get(item.path);
         return file ? [this.itemFor(file)] : [];
       });
+      const run = (sending.run ??= this.beginImport(watch.notebookTitle || t("notebook_untitled"), plan.due.length, () => sending.abort.abort(), watch.folder));
+      const before = sending.sent;
+      const whole = run.total;
       // A file that was never sent replaces nothing, so there is nothing to ask.
-      const report = await this.sync.send(target, items, { kind: "source" });
+      const report = await this.sync.send(target, items, {
+        kind: "source",
+        signal: sending.abort.signal,
+        onProgress: (index, _total, title) => this.importProgress(run, before + index, whole, title),
+      });
+      sending.sent += batch.length;
       counts.set(watch.notebookId, count + report.added);
       return { limit, batch, report };
     };
@@ -1513,7 +1621,7 @@ export default class ExtendLMPlugin extends Plugin {
     if (report.stoppedBy) throw report.stoppedBy;
     // What did not fit into this turn goes with the next one.
     const left = plan.due.length - batch.length;
-    if (left > 0 && this.settings.watches.includes(watch)) this.watchDirty = true;
+    if (left > 0 && this.settings.watches.includes(watch) && !sending.abort.signal.aborted) this.watchDirty = true;
     if (report.added > 0) {
       this.sourcesCache = null;
       this.refreshViews("sources");

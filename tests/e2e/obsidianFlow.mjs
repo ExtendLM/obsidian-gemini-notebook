@@ -1598,6 +1598,97 @@ try {
   await inObsidian(`await plugin.sources(true); return true;`);
   step("Add files ticks several files of the vault in one dialog and sends them as sources");
 
+  // While files are sent, the Sources tab says "Importing…" under its buttons. The link opens what is being
+  // sent right now, with Stop and Close.
+  const importing = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const halt = FOLDER + "/Halt";
+    await app.vault.createFolder(halt);
+    for (const name of ["Halt one", "Halt two", "Halt three"]) await app.vault.create(halt + "/" + name + ".md", name + ".");
+    view.querySelector('[data-tab="sources"]').click();
+    await sleep(300);
+    const pane = () => view.querySelector(".extendlm-pane:not(.is-hidden)");
+    const link = () => pane().querySelector(".extendlm-importing:not(.is-hidden) .extendlm-sources-link");
+    const tabButton = (label) => [...view.querySelectorAll(".extendlm-tabs-actions button")].find((item) => item.innerText.trim() === label);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((item) => item.innerText.trim() === label).click();
+    const shown = (dialog) => ({ lines: [...dialog.querySelectorAll(".extendlm-importing-run > div, .extendlm-importing-none")].map((el) => el.innerText.trim()), spinner: !!dialog.querySelector(".extendlm-spinner"), buttons: [...dialog.querySelectorAll("button")].filter((item) => item.innerText.trim()).map((item) => item.innerText.trim() + (item.disabled ? " (off)" : "")) });
+    const importingDialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Importing"), 10000);
+    const state = { atRest: !!link() };
+    // Each file waits at a gate, so what the plugin shows meanwhile can be read.
+    const put = plugin.sync.putSource.bind(plugin.sync);
+    let gate = null;
+    let held = 0;
+    plugin.sync.putSource = async (...args) => { held++; await new Promise((resolve) => (gate = resolve)); return put(...args); };
+    const letOneGo = async () => { const go = await wait(() => gate, 15000); gate = null; go(); };
+    // Add files: the three files, ticked in the dialog.
+    tabButton("Add files").click();
+    const adding = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Add files" && m.querySelector(".extendlm-import-row")), 15000);
+    const filter = adding.querySelector('input[type="search"]');
+    filter.value = "halt";
+    filter.dispatchEvent(new Event("input"));
+    await sleep(300);
+    press(adding, "Select visible");
+    press(adding, "Add");
+    await wait(() => held === 1, 20000);
+    const first = link();
+    state.link = first ? { text: first.innerText.trim(), spinner: !!first.parentElement.querySelector(".extendlm-spinner"), underButtons: !!(view.querySelector(".extendlm-tabs-actions").compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING), aboveSearch: !!(first.compareDocumentPosition(pane().querySelector(".extendlm-list-search")) & Node.DOCUMENT_POSITION_FOLLOWING) } : null;
+    first.click();
+    let dialog = await importingDialog();
+    state.first = shown(dialog);
+    await letOneGo();
+    await wait(() => held === 2, 20000);
+    state.second = shown(dialog).lines;
+    // Stop ends it there: what was sent stays, and the files that follow are not sent.
+    press(dialog, "Stop");
+    state.stopping = shown(dialog);
+    await letOneGo();
+    await wait(() => !link(), 20000);
+    state.stopped = { ...shown(dialog), link: !!link(), held };
+    press(dialog, "Close");
+    await wait(() => q(".modal").length === 0, 10000);
+    // Import folder: the same link, and the dialog names the folder. What the notebook has is not sent again.
+    clearNotices();
+    tabButton("Import folder").click();
+    const importDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import folder"), 15000);
+    await sleep(300);
+    const field = importDialog.querySelector("input.extendlm-folder-search");
+    field.value = halt;
+    field.dispatchEvent(new Event("input"));
+    await sleep(200);
+    const heldBefore = held;
+    press(importDialog, "Import");
+    await wait(() => held === heldBefore + 1, 20000);
+    state.folderLink = !!link();
+    link().click();
+    dialog = await importingDialog();
+    state.folder = shown(dialog).lines.map((line) => line.replace(halt, "HALT"));
+    const deadline = Date.now() + 30000;
+    while (link() && Date.now() < deadline) {
+      if (gate) { const go = gate; gate = null; go(); }
+      await sleep(100);
+    }
+    state.done = { ...shown(dialog), link: !!link() };
+    press(dialog, "Close");
+    await wait(() => q(".modal").length === 0, 10000);
+    delete plugin.sync.putSource;
+    view.querySelector('[data-tab="chat"]').click();
+    return state;
+  `);
+  assert.equal(importing.atRest, false);
+  assert.deepEqual(importing.link, { text: "Importing…", spinner: true, underButtons: true, aboveSearch: true });
+  assert.deepEqual([importing.first.lines[0], importing.first.spinner, importing.first.buttons], ["Files are being sent to “Journal”.", true, ["Stop", "Close"]]);
+  assert.match(importing.first.lines[1], /^Sending 1 of 3: Halt (one|two|three)$/);
+  assert.match(importing.second[1], /^Sending 2 of 3: Halt (one|two|three)$/);
+  assert.deepEqual(importing.stopping, { lines: ["Files are being sent to “Journal”.", "Stopping…"], spinner: true, buttons: ["Stop (off)", "Close"] });
+  assert.deepEqual(importing.stopped, { lines: ["Nothing is being imported right now."], spinner: false, buttons: ["Close"], link: false, held: 2 });
+  assert.equal(importing.folderLink, true);
+  assert.equal(importing.folder[0], "“HALT” is being imported into “Journal”.");
+  assert.match(importing.folder[1], /^Sending 1 of [12]: Halt (one|two|three)$/);
+  assert.deepEqual(importing.done, { lines: ["Nothing is being imported right now."], spinner: false, buttons: ["Close"], link: false });
+  assert.deepEqual(journal().map((source) => source.title).filter((title) => title.startsWith("Halt")).sort(), ["Halt one", "Halt three", "Halt two"], "the stopped files were not sent once each");
+  step("Importing… shows while files are sent, with what is sent right now, Stop and Close");
+
   // "Import folder" sends the files of a folder to the notebook as sources, once. With auto sync the folder is
   // kept in sync: a file that is added later goes by itself, each file once, as far as the notebook has room.
   // "Synced folders" lists the folders with auto sync and removes one. The gauge shows what the plan allows.

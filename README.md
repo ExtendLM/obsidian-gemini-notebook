@@ -48,7 +48,9 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
   its source in the notebook. Only as many files are sent as the notebook has room for; when it is full the plugin
   says so once and goes on when there is room. Several folders can be kept in sync, for the same notebook or for
   different ones. Once there is one, a lit folder icon opens **Synced folders**: the list of them with what waits in
-  each, **Sync now**, and **Remove**, which stops syncing a folder while its sources stay in the notebook.
+  each, **Sync now**, and **Remove**, which stops syncing a folder while its sources stay in the notebook. While
+  files are on their way, from here or from **Add files**, the Sources tab shows **Importing…** under its buttons:
+  it opens what is being sent right now, with **Stop**.
 - **Send notes as notes.** The same choices for notes, but each one lands in the notebook's notes list instead of
   its sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
   100,000 characters; send longer ones as sources.

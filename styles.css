@@ -916,3 +916,28 @@ button.extendlm-sources-link:hover {
 .suggestion-item.extendlm-chosen-folder {
   font-weight: var(--font-semibold);
 }
+
+/* Under the buttons of the Sources tab while files are sent to a notebook: a spinner and the link to what is sent. */
+.extendlm-importing {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  padding-bottom: var(--size-4-2);
+}
+
+.extendlm-importing.is-hidden {
+  display: none;
+}
+
+/* In the dialog of that link: what is sent, and under it the file that is on its way. */
+.extendlm-importing-run {
+  margin-bottom: var(--size-4-3);
+}
+
+.extendlm-importing-now {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  margin-top: var(--size-2-2);
+  overflow-wrap: anywhere;
+}

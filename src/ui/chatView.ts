@@ -790,6 +790,11 @@ export class ChatView extends ItemView {
     this.renderChatActions(true);
   }
 
+  /** Files started or stopped being sent to a notebook: the Sources tab's "Importing…" follows. */
+  importsChanged(): void {
+    this.sourcesPanel?.renderImporting();
+  }
+
   /** An answer's sources as lines for a note: one for each citation number, with links to the files of this vault. */
   private sourceLines(turn: SavedTurn, notebookId: string | undefined, from: string): string[] {
     const { sent, sentNotes } = this.plugin.settings;

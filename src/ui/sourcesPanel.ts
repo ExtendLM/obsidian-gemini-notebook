@@ -25,6 +25,8 @@ export class SourcesPanel {
   private readonly view: ListView = { query: "", type: "", order: "original" };
   private searchEl: HTMLInputElement | null = null;
   private bodyEl: HTMLElement | null = null;
+  /** "Importing…", above the search field while files are sent to a notebook. */
+  private importingEl: HTMLElement | null = null;
   /** The sources that are being saved into the vault from their row: the save icon of each turns. */
   private readonly saving = new Set<string>();
 
@@ -148,6 +150,20 @@ export class SourcesPanel {
     }
   }
 
+  /** "Importing…" with a spinner while files are sent to a notebook; the link opens what is sent right now. */
+  renderImporting(): void {
+    const el = this.importingEl;
+    if (!el || !el.isConnected) return;
+    const running = this.plugin.importsNow().length > 0;
+    el.toggleClass("is-hidden", !running);
+    if (running === el.childElementCount > 0) return;
+    el.empty();
+    if (!running) return;
+    el.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+    const link = el.createEl("button", { cls: "extendlm-sources-link", text: t("importing_link"), attr: { "aria-label": t("importing_tip") } });
+    link.addEventListener("click", () => this.plugin.showImporting());
+  }
+
   private canLoad(): boolean {
     return this.plugin.session.isSignedIn() && this.plugin.settings.notebook !== undefined;
   }
@@ -176,8 +192,12 @@ export class SourcesPanel {
     this.bodyEl = null;
     el.empty();
     el.toggleClass("is-hidden", !this.active);
+    this.importingEl = null;
     if (!this.active) return;
 
+    // Right under the tab's buttons: what is on its way to a notebook, while it is.
+    this.importingEl = el.createDiv({ cls: "extendlm-importing is-hidden" });
+    this.renderImporting();
     // The search field, with the tab's tools after it: they are there whatever the list holds.
     const controls = el.createDiv({ cls: "extendlm-list-controls" });
     const top = controls.createDiv({ cls: "extendlm-list-search" });
