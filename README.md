@@ -1,22 +1,38 @@
-# Obsidian plugin for Gemini Notebook (NotebookLM)
+# Gemini Notebook (NotebookLM)
 
-**Obsidian plugin for Gemini Notebook (NotebookLM)** sends notes and files from your vault to your notebooks, lets you ask them about what you sent, and makes and saves Studio items (audio overviews, reports, mind maps and more), without leaving Obsidian. Supports auto-sync.
+Use Google NotebookLM in Obsidian’s right sidebar. Select two papers, ask “Where do these studies disagree?”
+and click a citation to read the passage behind the answer. Insert the answer into your note or save the
+whole conversation as Markdown.
 
 > [!IMPORTANT]
-> **This plugin needs the [ExtendLM browser](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm) extension.** The extension works with Gemini Notebook in your browser.
-> Your notebook content passes through ExtendLM’s MCP server only to carry out requests you authorize.
-> **ExtendLM does NOT store any content from your notebooks on its servers. All requests only pass-through the servers.** [How data is handled](#network-use-and-privacy)
+> **Requires the [ExtendLM browser extension](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm) with MCP enabled.**
+> Your notebook content passes through ExtendLM’s MCP server to complete requests you authorize.
+> **ExtendLM keeps no permanent copy of your notebook content.** [How data is handled](#network-use-and-privacy)
 
-**[Get the ExtendLM extension from the Chrome Web Store](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm)**
+## Key features
 
-[Set up](#set-up) · [Sources and notes](#sources-and-notes) · [Chat](#chat) · [Studio](#studio) ·
-[Save a notebook](#save-a-notebook) · [Settings](#settings) · [Commands](#commands)
+- **[Notebooks and sources](#sources-and-notes)** — Switch Google accounts, create notebooks and choose which
+  sources Chat and Studio use. Send a selection, a note, multiple files or a folder from your vault.
+- **[Chat with citations](#chat)** — Type `@` to attach files or include the open note. Continue your latest
+  NotebookLM conversation and save answers with links back to matching vault files.
+- **[Two-way note sync](#syncing-notes)** — Link notebook notes to Markdown files. Review edits in either
+  direction, compare conflicting versions and keep backups.
+- **Optional auto-sync** — Send new files from [watched folders](#sources-and-notes) once. Separately, append
+  new questions and answers from the same conversation to your [last saved chat](#chat) every 15 minutes.
+- **[Studio generation](#studio)** — Create audio and video overviews, reports, quizzes, flashcards, mind maps,
+  slide decks and infographics. Each format remembers whether to save automatically and which folder to use.
+- **[Editable mind maps](#studio)** — Turn a map into an Obsidian Canvas with one card per topic, or save it
+  as a Markdown outline with a Mermaid diagram for maps of up to 400 topics.
+- **[Notebook export](#save-a-notebook)** — Save sources, notes, Studio items, media and the latest chat in
+  a vault folder with a linked index. Export again to pick up changes while keeping your local edits.
+
+[Set up](#set-up) · [Screenshots](#screenshots) · [Settings](#settings) · [Commands](#commands)
 
 ## What you need
 
 - **The [ExtendLM](https://extendlm.com) browser extension**, installed in your browser, with that browser running
   while you use the plugin.
-- **An ExtendLM account** (free), signed in in the extension, with **MCP enabled** in the extension's settings.
+- **A free ExtendLM account.** Sign in to the extension and enable **MCP** in its settings.
 - **A Google account** signed in to Gemini Notebook in the same browser profile.
 - **Obsidian 1.11.4 or later, on desktop.** The plugin does not work on mobile.
 
@@ -153,7 +169,7 @@ then use **Sources**, **Chat** or **Studio**. In a narrow sidebar, hover over an
     restores your folder. With saving on, a blank folder means the vault root.
   - Each item keeps the choice you made when you clicked **Generate**, even if you change the switch or
     restart Obsidian before the item is ready.
-  - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
+  - A mind map is saved as a Markdown outline. Maps with up to 400 topics also include a Mermaid diagram.
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
     new board and keeps your edits to previous copies.
@@ -174,7 +190,7 @@ then use **Sources**, **Chat** or **Studio**. In a narrow sidebar, hover over an
 | Report | Briefing document, study guide, blog post or custom instructions | Markdown |
 | Quiz | Question count, difficulty, images and question types | Markdown |
 | Flashcards | Card count and difficulty | Markdown |
-| Mind map | Topic instructions | Markdown with a Mermaid diagram, plus optional Canvas |
+| Mind map | Topic instructions | Markdown outline, Mermaid diagram up to 400 topics, optional Canvas |
 | Slide deck | Detailed deck or presenter slides, length and outline review | PDF |
 | Infographic | Orientation, visual style and level of detail | PNG |
 
@@ -229,7 +245,7 @@ A whole notebook saved into the vault, with its index note open:
       open, make sure you are signed in to both ExtendLM and Gemini Notebook, and reload the page.
 
    The [setup guide](https://extendlm.com/support/mcp) covers the same steps in more detail.
-3. In Obsidian, open **Settings → Gemini Notebook (NotebookLM) - ExtendLM** and select **Sign in**. Your browser
+3. In Obsidian, open **Settings → Gemini Notebook (NotebookLM)** and select **Sign in**. Your browser
    opens a page that asks you to approve access. If a different browser opens, select **Copy link** and open the
    link in the browser that has ExtendLM.
 4. Select **Choose** next to **Notebook**, or run **Choose notebook** from the command palette.
@@ -255,7 +271,7 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 
 ## Settings
 
-Under **Settings → Gemini Notebook (NotebookLM) - ExtendLM**. The gear at the top right of the sidebar opens them.
+Open **Settings → Gemini Notebook (NotebookLM)** or select the gear at the top right of the sidebar.
 
 | Setting | What it does |
 |---|---|
@@ -306,11 +322,13 @@ Turn on **Auto sync** in **Import folder** or when saving an entire chat. The tw
 ## Network use and privacy
 
 Your notebook content passes through ExtendLM’s Model Context Protocol (MCP) server between Obsidian
-and the browser extension. **ExtendLM does not keep a copy of your notebook content.**
+and the browser extension. **ExtendLM keeps no permanent copy of your notebook content.** The service
+can hold files and results temporarily while it completes a transfer or delivers a response.
 Files you save in Obsidian stay in your vault, and items you add to Gemini Notebook remain in your Google account.
 
 - **Which servers.** The plugin contacts ExtendLM's servers only: `mcp.extendlm.com` for the actions,
-  `api.extendlm.com` for signing in, and `extendlm.com` for one small configuration file (see "Studio options" below). It   never contacts Google itself.
+  `api.extendlm.com` for signing in, and `extendlm.com` for one small configuration file (see "Studio options" below).
+  The plugin never contacts Google directly.
 - **What is sent.** The notes and files you send, your questions, your instructions for Studio items, and the
   choices needed to carry them out (notebook and account number). They go through the ExtendLM server to the
   extension in your browser, which passes them to Gemini Notebook under your Google account. Studio files come

@@ -1,6 +1,5 @@
-// Gemini Notebook (NotebookLM) - ExtendLM: sends notes and files to a notebook, asks it questions, and makes and saves
-// its Studio items, through the ExtendLM MCP server and the ExtendLM extension in the user's browser. This
-// file holds the plugin's state and actions; the windows are in ui/, the server calls in mcp/.
+// Gemini Notebook (NotebookLM) connects to the browser extension through ExtendLM's MCP server.
+// This file holds the plugin's state and actions. The windows are in ui/ and the server calls in mcp/.
 
 import { getLanguage, MarkdownView, normalizePath, Notice, Plugin, TFile, TFolder, Vault, type Editor, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 
@@ -1043,7 +1042,7 @@ export default class ExtendLMPlugin extends Plugin {
     }
     try {
       const notebook = await this.currentNotebook();
-      const title = t("send_selection_title", { title: file?.basename ?? t("plugin_name") });
+      const title = t("send_selection_title", { title: file?.basename ?? this.manifest.name });
       const text = noteToSourceText(file?.path ?? title, selection);
       if (kind === "note") {
         if (text.length > NOTE_MAX_CHARS) throw new McpError("tool", "note_too_long", { code: "note_too_long" });

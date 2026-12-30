@@ -1,8 +1,6 @@
 // English texts. Keys are snake_case; {name} marks a value filled in by t().
 
 const en = {
-  plugin_name: "ExtendLM",
-
   notes_compare: "Compare versions",
   notes_vault_version: "Vault · {name}",
   notes_online_version: "Notebook · {name}",

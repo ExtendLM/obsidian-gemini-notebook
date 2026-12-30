@@ -3,8 +3,6 @@
 import type en from "./en";
 
 const zh: Record<keyof typeof en, string> = {
-  plugin_name: "ExtendLM",
-
   notes_compare: "比较版本",
   notes_vault_version: "仓库 · {name}",
   notes_online_version: "笔记本 · {name}",

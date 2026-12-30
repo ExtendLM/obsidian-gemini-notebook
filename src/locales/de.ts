@@ -3,8 +3,6 @@
 import type en from "./en";
 
 const de: Record<keyof typeof en, string> = {
-  plugin_name: "ExtendLM",
-
   notes_compare: "Versionen vergleichen",
   notes_vault_version: "Vault · {name}",
   notes_online_version: "Notebook · {name}",

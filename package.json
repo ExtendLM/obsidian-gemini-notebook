@@ -1,7 +1,7 @@
 {
   "name": "extendlm-obsidian-plugin",
   "version": "0.1.0",
-  "description": "ExtendLM plugin: send notes to Gemini Notebook (NotebookLM) and ask your notebooks about them.",
+  "description": "Chat with Google NotebookLM in the sidebar, check citations, and sync linked notes. Generate Studio items, save them automatically, and turn mind maps into editable Canvas boards. Requires the ExtendLM browser extension.",
   "main": "main.js",
   "private": true,
   "license": "MIT",
