@@ -107,7 +107,8 @@ export interface GenerateChoice {
   options: Record<string, string>;
   prompt: string;
   language: string;
-  folder: string;
+  /** Null leaves the finished item in Studio. An empty string saves it at the vault root. */
+  folder: string | null;
 }
 
 const isNote = (file: TAbstractFile): file is TFile => file instanceof TFile && file.extension === "md";
@@ -1955,7 +1956,7 @@ export default class ExtendLMPlugin extends Plugin {
    */
   private async itemFolder(artifactId: string, title: string): Promise<string | null> {
     const job = this.tracker.jobFor(artifactId);
-    if (job) return job.folder;
+    if (job && job.folder !== null) return job.folder;
     const remembered = rememberedFolder(this.settings.studioFolder);
     const choice = await chooseFolder(this.app, {
       title,
@@ -2009,7 +2010,7 @@ export default class ExtendLMPlugin extends Plugin {
       .catch((error: unknown) => this.report(error));
   }
 
-  /** Starts a Studio item; it is saved into the folder when Gemini Notebook has made it. */
+  /** Starts a Studio item and tracks it until Gemini Notebook has made it. */
   async generate(choice: GenerateChoice): Promise<void> {
     const notebook = await this.currentNotebook();
     const title = t(("studio_kind_" + choice.info.kind) as MessageKey);
@@ -2025,7 +2026,10 @@ export default class ExtendLMPlugin extends Plugin {
       this.settings.outputLanguage = choice.language;
       await this.saveSettings();
     }
-    new Notice(t("studio_started", { title, folder: choice.folder || t("studio_vault_root") }), SUMMARY_NOTICE_MS);
+    const message = choice.folder === null
+      ? t("studio_started_no_save", { title })
+      : t("studio_started", { title, folder: choice.folder || t("studio_vault_root") });
+    new Notice(message, SUMMARY_NOTICE_MS);
     this.refreshViews("studio");
   }
 
@@ -2168,8 +2172,12 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   private studioJobChanged(job: StudioJob): void {
+    if (job.status === "ready") new Notice(t("studio_ready", { title: job.title }), SUMMARY_NOTICE_MS);
     if (job.status === "saved" && job.path && !this.savingMany.has(job.artifactId)) new Notice(t("studio_saved", { title: job.title, path: job.path }), SUMMARY_NOTICE_MS);
-    if (job.status === "failed") new Notice(t("studio_failed", { title: job.title, reason: explainCode(job.error ?? "unknown") }), SUMMARY_NOTICE_MS);
+    if (job.status === "failed") {
+      const reason = explainCode(job.error ?? "unknown");
+      new Notice(job.folder === null ? reason : t("studio_failed", { title: job.title, reason }), SUMMARY_NOTICE_MS);
+    }
     this.refreshViews("studio");
   }
 

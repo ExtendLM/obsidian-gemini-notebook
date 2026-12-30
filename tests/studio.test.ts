@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ExtendLMApi, NotebookTarget } from "../src/mcp/api";
 import { McpError } from "../src/mcp/errors";
 import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "../src/mindMap";
+import { readSettings } from "../src/settings";
 import { safeFileName, StudioTracker, type StudioJob, type VaultFiles } from "../src/studio";
 import { missingText, optionDefault, optionValues, requestOptions, shownOptions, STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
 import { NoteSync, type SentMap } from "../src/sync";
@@ -158,7 +159,7 @@ describe("questions limited to chosen sources", () => {
 });
 
 describe("Studio items", () => {
-  const start = async (tool: string, folder = "Studio"): Promise<StudioJob> => {
+  const start = async (tool: string, folder: string | null = "Studio"): Promise<StudioJob> => {
     const info = STUDIO_KINDS.find((candidate) => candidate.tool === tool)!;
     const options = requestOptions(info, Object.fromEntries(info.options.map((option) => [option.key, option.values[0]])), "en");
     const id = await api.generate(research, { tool, sourceIds: ["src-1"], language: "en", prompt: info.promptRequired ? "Summarise the sources." : undefined, options });
@@ -258,6 +259,35 @@ describe("Studio items", () => {
     expect(vault.texts.get(job.path!)).toContain("Made by the fake server.");
     expect(vault.folders.has("Studio")).toBe(true);
     expect(changes).toEqual(["saved:" + job.path]);
+  });
+
+  it("keeps a disabled item in Studio across a restart and allows a later manual save", async () => {
+    const job = await start("generate_audio_overview", null);
+    expect(await tracker.check()).toBe(1);
+    const settings = readSettings({ jobs: structuredClone(jobs), studioSaveByKind: { audio: { enabled: true, folder: "Next" } } });
+    const restored = new StudioTracker(api, settings.jobs, vault, async () => undefined, async () => research, (item) => changes.push(item.status));
+    expect(await restored.check()).toBe(0);
+    expect(await restored.check()).toBe(0);
+    expect(changes).toEqual(["ready"]);
+    expect(restored.jobFor(job.artifactId)?.path).toBeUndefined();
+    expect(server.state.requests.some((request) => request.name === "export_artifact")).toBe(false);
+    expect(vault.folders.size + vault.texts.size + vault.binaries.size).toBe(0);
+
+    const path = await restored.save(research, { id: job.artifactId, kind: job.kind, title: job.title }, "Manual");
+    expect(path).toMatch(/^Manual\/.+\.m4a$/);
+    expect(restored.jobFor(job.artifactId)).toMatchObject({ status: "saved", path });
+    expect(vault.binaries.has(path)).toBe(true);
+  });
+
+  it("distinguishes the vault root from no save for two pending items of the same kind", async () => {
+    server.state.artifactChecksBeforeReady = 1;
+    const online = await start("generate_report", null);
+    const root = await start("generate_report", "");
+    expect(await tracker.check()).toBe(0);
+    expect(online.status).toBe("ready");
+    expect(root.path).toMatch(/^[^/]+\.md$/);
+    expect([...vault.texts.keys()]).toEqual([root.path]);
+    expect(server.state.requests.filter((request) => request.name === "export_artifact")).toHaveLength(1);
   });
 
   it("says that an item is being saved while it is, and not after", async () => {

@@ -112,9 +112,12 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
     Gemini Notebook is another conversation and is not added, and a note you delete is not made again.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
-  video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini
-  Notebook needs a few minutes for one; the plugin saves the file into the folder you chose once it is ready, also
-  if you restarted Obsidian in between.
+  video's visual style, a quiz's question types and images, and the review step for videos and slide decks.
+  - **Save to folder** is on by default. Each item type remembers its own switch and folder. Turn it off to
+    keep the result in Studio and use **Save to vault** later if you want a local copy. Turning it back on
+    restores your folder. With saving on, a blank folder means the vault root.
+  - Each item keeps the choice you made when you clicked **Generate**, even if you change the switch or
+    restart Obsidian before the item is ready.
   - A mind map is saved as a note with a diagram (Mermaid) and an outline of its branches.
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
@@ -127,7 +130,7 @@ folder** on the Sources tab, one button per kind of item on the Studio tab, and 
     can be saved once more into another folder.
   - An item you made in the browser has no folder yet, so saving it asks for one, starting at the folder of
     the note you have open. Switch on **Remember this folder** and the dialog starts with that folder from then
-    on; it is the **Folder for Studio files** in the settings, which also starts the dialog for a new item.
+    on. This sets **Folder for Studio files**, the default for item types without their own folder choice.
 - **Save a whole notebook into the vault.** The folder icon beside the notebook selector, or the command
   **Save notebook to vault**, writes the notebook as a folder of notes, laid out like the ExtendLM extension's
   export to Obsidian:

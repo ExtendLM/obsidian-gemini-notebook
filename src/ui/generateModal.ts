@@ -1,7 +1,9 @@
-import { Modal, Notice, Setting, type App, type ButtonComponent } from "obsidian";
+import { Modal, Notice, Setting, TextComponent, type App, type ButtonComponent } from "obsidian";
 
 import { hasMessage, localeCode, t, tCount, type MessageKey } from "../i18n";
 import type ExtendLMPlugin from "../main";
+import { validFolder } from "../obsidian/noteFiles";
+import type { PluginSettings, StudioSavePreference } from "../settings";
 import { configLabel, readableId } from "../studioConfig";
 import { matchLanguage, missingText, optionDefault, optionValues, pickedValues, shownOptions, type StudioKindInfo, type StudioLanguage, type StudioOption } from "../studioKinds";
 import { FolderSuggest } from "./fileSuggest";
@@ -16,7 +18,7 @@ export class GenerateModal extends Modal {
   private options: Record<string, string>;
   private prompt = "";
   private language: string;
-  private folder: string;
+  private readonly folderEdits: PluginSettings["studioSaveByKind"] = {};
   /** The rows of the kind's options; they follow the format and the language that are chosen. */
   private optionsEl: HTMLElement | null = null;
   /** The language row; its list follows the kind and the format. */
@@ -41,7 +43,6 @@ export class GenerateModal extends Modal {
     this.info = this.kinds.find((info) => info.kind === kind) ?? this.kinds[0];
     this.options = defaults(this.info);
     this.language = plugin.outputLanguage();
-    this.folder = plugin.studioFolder();
   }
 
   override onOpen(): void {
@@ -86,6 +87,11 @@ export class GenerateModal extends Modal {
 
   override onClose(): void {
     this.contentEl.empty();
+    // Keep edits across kind changes and dismissals without writing settings on every keystroke.
+    if (Object.keys(this.folderEdits).length) {
+      Object.assign(this.plugin.settings.studioSaveByKind, this.folderEdits);
+      void this.plugin.saveSettings().catch((error: unknown) => this.plugin.report(error));
+    }
   }
 
   /**
@@ -192,6 +198,33 @@ export class GenerateModal extends Modal {
     }
   }
 
+  private renderFolder(el: HTMLElement): StudioSavePreference {
+    const kind = this.info.kind;
+    const previous = this.folderEdits[kind] ?? this.plugin.settings.studioSaveByKind[kind];
+    const save = previous ? { ...previous } : { enabled: true, folder: this.plugin.studioFolder() };
+    const row = new Setting(el).setName(t("generate_folder")).setClass("extendlm-generate-save");
+    const field = new TextComponent(row.controlEl);
+    field.inputEl.setAttribute("aria-label", t("settings_studio_folder_name"));
+    field.setPlaceholder(t("folder_top")).setValue(save.folder).onChange((value) => {
+      save.folder = value.trim().replace(/^\/+|\/+$/g, "");
+      this.folderEdits[kind] = save;
+    });
+    new FolderSuggest(this.app, field.inputEl);
+    const show = (): void => {
+      field.setDisabled(!save.enabled);
+      row.setDesc(save.enabled ? t("generate_folder_desc") + " " + t("folder_hint") : t("generate_folder_off"));
+    };
+    row.addToggle((toggle) =>
+      toggle.setTooltip(t("generate_folder")).setValue(save.enabled).onChange((enabled) => {
+        save.enabled = enabled;
+        this.folderEdits[kind] = save;
+        show();
+      }),
+    );
+    show();
+    return save;
+  }
+
   private render(): void {
     this.contentEl.empty();
     const el = this.contentEl.createDiv({ cls: "extendlm-generate-body" });
@@ -231,13 +264,7 @@ export class GenerateModal extends Modal {
       });
     this.languageEl = el.createDiv();
     this.renderOptions();
-    new Setting(el)
-      .setName(t("generate_folder"))
-      .setDesc(t("generate_folder_desc") + " " + t("folder_hint"))
-      .addText((text) => {
-        text.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
-        new FolderSuggest(this.app, text.inputEl);
-      });
+    const save = this.renderFolder(el);
     new Setting(this.contentEl).setClass("extendlm-generate-footer").addButton((button) => {
       this.generateButton = button;
       button
@@ -252,10 +279,14 @@ export class GenerateModal extends Modal {
             new Notice(t("generate_custom_style_required"));
             return;
           }
+          if (save.enabled && !validFolder(save.folder)) {
+            new Notice(t("notes_bad_folder"));
+            return;
+          }
           this.starting = true;
           button.setDisabled(true).setButtonText(t("generate_starting"));
           try {
-            await this.plugin.generate({ info: this.info, options: { ...this.options }, prompt: this.prompt, language: this.language, folder: this.folder });
+            await this.plugin.generate({ info: this.info, options: { ...this.options }, prompt: this.prompt, language: this.language, folder: save.enabled ? save.folder : null });
             this.close();
           } catch (error) {
             this.plugin.report(error);

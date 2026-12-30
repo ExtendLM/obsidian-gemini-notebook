@@ -1,5 +1,4 @@
-// Studio items on their way into the vault. Gemini Notebook needs minutes to make one, so what was started is
-// written down (it survives a restart), looked at from time to time, and saved once it is ready.
+// Gemini Notebook needs minutes to make a Studio item. Track it across restarts and save it if requested.
 
 import type { Artifact, ExtendLMApi, NotebookTarget } from "./mcp/api";
 import type { ToolCallOptions } from "./mcp/client";
@@ -14,9 +13,9 @@ export interface StudioJob {
   authUserId: string;
   kind: string;
   title: string;
-  /** The vault folder the file goes to; "" is the vault's root. */
-  folder: string;
-  status: "generating" | "saved" | "failed";
+  /** The destination chosen at generation time. Null skips automatic saving, "" means the vault root. */
+  folder: string | null;
+  status: "generating" | "ready" | "saved" | "failed";
   /** Where it was saved. */
   path?: string;
   /** Why it failed: an error code, shown through the error texts. */
@@ -106,8 +105,8 @@ export class StudioTracker {
     return this.jobs.find((job) => job.artifactId === artifactId);
   }
 
-  /** Remembers an item that was just started, to save it when it is ready. */
-  async track(target: NotebookTarget, artifactId: string, kind: string, title: string, folder: string): Promise<StudioJob> {
+  /** Remembers an item that was just started, including its own choice of whether to save. */
+  async track(target: NotebookTarget, artifactId: string, kind: string, title: string, folder: string | null): Promise<StudioJob> {
     const job: StudioJob = { artifactId, notebookId: target.notebookId, authUserId: target.authUserId, kind, title, folder, status: "generating", startedAt: this.now() };
     await this.remember(job);
     return job;
@@ -167,7 +166,7 @@ export class StudioTracker {
   }
 
   /**
-   * Looks at the notebooks that have items still being made and saves the ones that are ready. Returns how
+   * Looks at the notebooks that have items still being made and saves the ones with a destination. Returns how
    * many are still being made. Runs once at a time; a second call waits for the first.
    */
   check(): Promise<number> {
@@ -194,6 +193,12 @@ export class StudioTracker {
         try {
           if (!artifact) throw new McpError("tool", "artifact_not_found", { code: "artifact_not_found" });
           if (artifact.lifecycle === "failed") throw new McpError("tool", "generation_failed", { code: "generation_failed" });
+          if (job.folder === null) {
+            job.status = "ready";
+            await this.persist();
+            this.changed(job);
+            continue;
+          }
           await this.save(target, { id: artifact.id, kind: artifact.kind || job.kind, title: artifact.title || job.title }, job.folder);
         } catch (error) {
           job.status = "failed";

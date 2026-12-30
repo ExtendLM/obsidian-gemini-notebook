@@ -1,6 +1,7 @@
 import { INCLUDE_ALL, type NotebookSaveRecords, type SaveInclude } from "./notebookSave";
 import type { StudioJob } from "./studio";
 import { readWatchedFolders, type WatchedFolder } from "./folderWatch";
+import type { StudioKind } from "./studioConfig";
 import type { SavedStudioConfig } from "./studioConfigLoader";
 import type { RecentMap, SentMap } from "./sync";
 
@@ -42,6 +43,12 @@ const readSyncedChatNote = (value: unknown): SyncedChatNote | undefined => {
   return { path: note.path, notebookId: note.notebookId, authUserId: note.authUserId, conversationId: note.conversationId, turns: typeof note.turns === "number" && note.turns >= 0 ? Math.floor(note.turns) : 0 };
 };
 
+export interface StudioSavePreference {
+  enabled: boolean;
+  /** Kept even when saving is off. An empty string is the vault root. */
+  folder: string;
+}
+
 export interface PluginSettings {
   /** Another MCP server, for testing. Not shown in the settings tab. */
   serverUrl?: string;
@@ -57,6 +64,8 @@ export interface PluginSettings {
   outputLanguage: string;
   /** Vault folder for Studio files; empty means the folder of the open note. */
   studioFolder: string;
+  /** Each Generate dialog starts with saving on and the usual Studio folder until edited. */
+  studioSaveByKind: Partial<Record<StudioKind, StudioSavePreference>>;
   /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
   chatFolder: string;
   /**
@@ -101,6 +110,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   keepChat: true,
   outputLanguage: "",
   studioFolder: "",
+  studioSaveByKind: {},
   chatFolder: "",
   chatSync: false,
   watches: [],
@@ -121,6 +131,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 export const readSettings = (saved: Partial<PluginSettings> | null | undefined): PluginSettings => ({
   ...DEFAULT_SETTINGS,
   ...saved,
+  studioSaveByKind: { ...saved?.studioSaveByKind },
   sent: saved?.sent ?? {},
   sentNotes: saved?.sentNotes ?? {},
   recent: saved?.recent ?? {},

@@ -2450,6 +2450,55 @@ try {
   assert.equal(remote.content, "Changed online.");
   step("keep both copies on conflict by default");
 
+  const exportsBefore = server.state.requests.filter((request) => request.name === "export_artifact").length;
+  const { fallback, ...studioFolders } = await inObsidian(`
+    const original = plugin.settings.studioFolder;
+    const fallback = plugin.studioFolder();
+    const folder = FOLDER + "/Quizzes";
+    const openQuiz = async () => {
+      plugin.openGenerate("quiz");
+      return wait(() => q(".extendlm-generate-modal").find((m) => !m.querySelector(".is-checking")));
+    };
+    let dialog = await openQuiz();
+    const field = () => dialog.querySelector(".extendlm-generate-save input");
+    const toggle = () => dialog.querySelector(".extendlm-generate-save .checkbox-container");
+    const state = () => [toggle().classList.contains("is-enabled"), field().disabled, field().value];
+    const pick = (kind) => {
+      const select = dialog.querySelector("select");
+      select.value = kind;
+      select.dispatchEvent(new Event("change"));
+    };
+    const initial = state();
+    field().value = folder;
+    field().dispatchEvent(new Event("input"));
+    toggle().click();
+    pick("audio");
+    const audio = state();
+    pick("quiz");
+    const switchedBack = state();
+    dialog.querySelector("button.mod-cta").click();
+    if (!await wait(() => !dialog.isConnected, 30000)) throw new Error("Quiz did not start: " + notices());
+    const job = plugin.settings.jobs.at(-1);
+    dialog = await openQuiz();
+    const reopened = state();
+    toggle().click();
+    const enabled = state();
+    dialog.closest(".modal-container").querySelector(".modal-bg").click();
+    await wait(() => !dialog.isConnected);
+    // Changing the preference for the next quiz must leave the first one in Studio.
+    await plugin.checkStudio();
+    await plugin.checkStudio();
+    return { fallback, initial, audio, switchedBack, reopened, enabled, status: job.status, created: !!app.vault.getAbstractFileByPath(folder), globalUnchanged: plugin.settings.studioFolder === original };
+  `);
+  const off = [false, true, FOLDER + "/Quizzes"];
+  assert.deepEqual(studioFolders, {
+    initial: [true, false, fallback], audio: [true, false, fallback],
+    switchedBack: off, reopened: off, enabled: [true, false, FOLDER + "/Quizzes"],
+    status: "ready", created: false, globalUnchanged: true,
+  });
+  assert.equal(server.state.requests.filter((request) => request.name === "export_artifact").length, exportsBefore);
+  step("Studio remembers each kind's folder and switch without exporting a disabled item");
+
   const settingsTab = await inObsidian(`
     app.setting.open();
     app.setting.openTabById("extendlm");
