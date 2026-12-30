@@ -294,7 +294,7 @@ try {
     await use("0");
     return { start, other, offered, work, cited, back, again, end: [plugin.settings.accountId, plugin.settings.notebook.id] };
   `);
-  assert.deepEqual(switching.start, { account: "0", notebook: "Journal", row: ["extendlm-account", "Read the Google accounts and notebooks from your browser again", "Plugin settings"] });
+  assert.deepEqual(switching.start, { account: "0", notebook: "Journal", row: ["extendlm-account", "Read the Google accounts and notebooks from your browser again", "Gemini Notebook limits and usage", "Plugin settings"] });
   assert.deepEqual(switching.other, { account: "1", notebook: null, button: true, footer: false, notice: "Google account: Google account 2" });
   // Only the second account's notebook is offered, after the entry that makes a new one.
   assert.deepEqual([switching.offered.length, switching.offered[0], switching.offered[1].startsWith("Work")], [2, "+ New notebook…", true]);
@@ -533,6 +533,7 @@ try {
     editor.setCursor(0, "Before.".length);
     const press = () => [...view.querySelectorAll(".extendlm-answer-actions")][0].querySelector("button:nth-of-type(2)");
     const label = press().innerText;
+    const hint = press().getAttribute("title");
     const count = () => editor.getValue().split(turn.answer.trim()).length - 1;
     const dialog = () => wait(() => q(".modal").find((modal) => modal.querySelector(".modal-title")?.innerText === "Insert again?"), 10000);
     const button = (modal, text) => [...modal.querySelectorAll("button")].find((item) => item.innerText === text);
@@ -558,11 +559,11 @@ try {
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     await app.vault.delete(target);
 
-    // The whole conversation: the two buttons above the question field. "Insert entire chat" puts every
+    // The whole conversation: the two buttons above the question field. "Insert entire chat into note" puts every
     // question with its answer into the note, in order, and asks before doing so a second time.
     const turns = plugin.savedChat(plugin.settings.notebook.id).turns;
     const row = view.querySelector(".extendlm-chat-actions");
-    const whole = { buttons: [...row.querySelectorAll("button")].map((item) => item.innerText.trim()), aboveInput: !!(row.compareDocumentPosition(view.querySelector(".extendlm-input")) & Node.DOCUMENT_POSITION_FOLLOWING), turns: turns.length };
+    const whole = { hint: [...row.querySelectorAll("button")][0].getAttribute("title"), buttons: [...row.querySelectorAll("button")].map((item) => item.innerText.trim()), aboveInput: !!(row.compareDocumentPosition(view.querySelector(".extendlm-input")) & Node.DOCUMENT_POSITION_FOLLOWING), turns: turns.length };
     const all = await app.vault.create("Insert chat.md", "");
     await app.workspace.getLeaf(false).openFile(all);
     await sleep(400);
@@ -570,10 +571,10 @@ try {
     const callouts = () => allEditor.getValue().split("> [!question]").length - 1;
     const rowButton = (text) => [...row.querySelectorAll("button")].find((item) => item.innerText.trim() === text);
     clearNotices();
-    rowButton("Insert entire chat").click();
+    rowButton("Insert entire chat into note").click();
     await wait(() => callouts() === turns.length, 10000);
     whole.inserted = { callouts: callouts(), inOrder: turns.every((item, index) => index === 0 || allEditor.getValue().indexOf(item.answer.trim()) > allEditor.getValue().indexOf(turns[index - 1].answer.trim())), startsWith: allEditor.getValue().startsWith("> [!question]\\n> " + turns[0].question), asked: q(".modal").length };
-    rowButton("Insert entire chat").click();
+    rowButton("Insert entire chat into note").click();
     modal = await dialog();
     whole.again = modal.querySelector("p").innerText;
     button(modal, "Cancel").click();
@@ -588,15 +589,18 @@ try {
     await wait(() => q(".modal").length === 0, 10000);
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     await app.vault.delete(all);
-    return { label, question: turn.question, answer: turn.answer.trim(), first, asked, afterCancel, afterConfirm, whole };
+    return { label, hint, question: turn.question, answer: turn.answer.trim(), first, asked, afterCancel, afterConfirm, whole };
   `);
   assert.equal(inserting.label, "Insert into note");
+  // Both buttons say, on hover, where the chat goes.
+  assert.equal(inserting.hint, "Inserts the question and its answer at the cursor of the open note. In reading view it is added at the end of the note. Selected text is replaced.");
   assert.ok(inserting.first.text.startsWith("Before.\n\n> [!question]\n> " + inserting.question + "\n\n" + inserting.answer + "\n\n[1] [["), "the note has no question above the answer: " + inserting.first.text.slice(0, 200));
   assert.deepEqual([inserting.first.notice, inserting.first.asked], ["Inserted into “Insert target”.", 0]);
   assert.deepEqual(inserting.asked, { text: "“Insert target” already has this answer. Insert it once more?", buttons: ["Insert again", "Cancel"] });
   assert.deepEqual([inserting.afterCancel, inserting.afterConfirm], [1, 2]);
   assert.deepEqual(inserting.whole, {
-    buttons: ["Insert entire chat", "Save entire chat"],
+    hint: "Inserts every question and answer at the cursor of the open note. In reading view they are added at the end of the note. Selected text is replaced.",
+    buttons: ["Insert entire chat into note", "Save entire chat"],
     aboveInput: true,
     turns: 2,
     inserted: { callouts: 2, inOrder: true, startsWith: true, asked: 0 },
@@ -774,6 +778,7 @@ try {
     // In the Generate dialog the line that counts the sources leads to the same choice and follows it.
     plugin.openGenerate("audio");
     const generate = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    await wait(() => !generate.querySelector(".extendlm-generate-sources.is-checking"), 15000);
     const line = () => generate.querySelector(".extendlm-generate-sources").innerText.replace(/\\s+/g, " ").trim();
     const making = { before: line() };
     generate.querySelector(".extendlm-generate-sources .extendlm-sources-link").click();
@@ -819,6 +824,52 @@ try {
   assert.deepEqual(choosing.making, { before: "2 sources will be used. Choose sources", after: "1 source will be used. Choose sources", studioLink: "Sources: 1 of 2" });
   assert.equal(choosing.end, "Sources: all");
   step("the Sources link of the chat, the Studio tab and the Generate dialog chooses the sources in one dialog");
+
+  // That dialog can be narrowed to one type of source and sorted, like the list of the Sources tab.
+  const typedChoices = [
+    { id: "src-pick-1", title: "Zeta paper", type: "PDF", content: "A paper." },
+    { id: "src-pick-2", title: "alpha video", type: "YOUTUBE", content: "A video." },
+  ];
+  journal().push(...typedChoices);
+  const picking = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const notebookId = plugin.settings.notebook.id;
+    const offBefore = JSON.stringify(plugin.settings.disabledSources[notebookId] || []);
+    await plugin.sources(true);
+    view.querySelector('.extendlm-tab[data-tab="chat"]').click();
+    await sleep(200);
+    view.querySelector(".extendlm-chips .extendlm-sources-link").click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Select sources" && m.querySelector(".extendlm-import-row")), 15000);
+    const titles = () => [...modal.querySelectorAll(".extendlm-import-row .extendlm-source-title")].map((el) => el.innerText);
+    const pick = async (cls, value) => { const select = modal.querySelector(".extendlm-import-view " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const options = (cls) => [...modal.querySelectorAll(".extendlm-import-view " + cls + " option")].map((option) => option.text);
+    const press = (label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
+    const counted = () => [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).filter(Boolean).join("|");
+    const original = titles();
+    const state = { types: options(".extendlm-list-type").map((text) => text.replace(/ \\(\\d+\\)$/, "")), all: options(".extendlm-list-type")[0] === "All types (" + original.length + ")", orders: options(".extendlm-list-order"), order: modal.querySelector(".extendlm-import-view .extendlm-list-order").value };
+    await pick(".extendlm-list-type", "youtube");
+    state.videos = titles();
+    await pick(".extendlm-list-type", "");
+    await pick(".extendlm-list-order", "title");
+    const sorted = titles();
+    state.byTitle = JSON.stringify(sorted) === JSON.stringify([...original].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }))) && JSON.stringify(sorted) !== JSON.stringify(original);
+    // Narrowed to one type, "Select visible" ticks the sources of that type only.
+    press("Clear selection");
+    await pick(".extendlm-list-type", "pdf");
+    press("Select visible");
+    await sleep(200);
+    state.pdfs = titles();
+    state.counted = counted().split(" of ")[0];
+    press("Cancel");
+    await wait(() => !q(".modal").some((m) => m.querySelector(".modal-title")?.innerText === "Select sources"), 15000);
+    state.unchanged = JSON.stringify(plugin.settings.disabledSources[notebookId] || []) === offBefore;
+    return state;
+  `);
+  for (const source of typedChoices) journal().splice(journal().indexOf(source), 1);
+  await inObsidian(`await plugin.sources(true); return true;`);
+  assert.ok(["All types", "Pasted text", "PDF", "YouTube"].every((name) => picking.types.includes(name)), "the dialog's list of source types lacks some: " + picking.types.join(", "));
+  assert.deepEqual({ ...picking, types: null }, { types: null, all: true, orders: ["Original order", "A–Z"], order: "original", videos: ["alpha video"], byTitle: true, pdfs: ["Zeta paper"], counted: "1", unchanged: true });
+  step("the dialog that chooses the sources is narrowed to one type of source and sorted");
 
   const canvas = await inObsidian(`
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
@@ -869,14 +920,27 @@ try {
     await slowDownloads(1500);
     (await row("Second report")).querySelector('[aria-label="Save to vault"]').click();
     const turning = await wait(() => [...view.querySelectorAll(".extendlm-artifact.is-saving")].find((el) => el.innerText.includes("Second report")), 10000);
-    const whileSaving = turning ? { spinner: !!turning.querySelector(".extendlm-artifact-icon .extendlm-spinner"), line: turning.querySelector(".extendlm-muted").innerText, buttons: [...turning.querySelectorAll(".extendlm-artifact-actions button")].map((button) => button.getAttribute("aria-label") + ":" + button.disabled), others: [...view.querySelectorAll(".extendlm-artifact:not(.is-saving) .extendlm-artifact-actions button")].some((button) => button.disabled) } : null;
+    const whileSaving = turning ? { play: view.querySelectorAll('.extendlm-artifact [aria-label="Play"]').length + view.querySelectorAll("audio").length, hover: turning.querySelector(".extendlm-artifact-title").getAttribute("title") === turning.querySelector(".extendlm-artifact-title").textContent, spinner: !!turning.querySelector('.extendlm-artifact-actions [aria-label="Save to vault"] .extendlm-spinner'), saveIcon: !!turning.querySelector('.extendlm-artifact-actions [aria-label="Save to vault"] svg'), kindIcon: !!turning.querySelector(".extendlm-artifact-icon svg") && !turning.querySelector(".extendlm-artifact-icon .extendlm-spinner"), line: turning.querySelector(".extendlm-muted").innerText, buttons: [...turning.querySelectorAll(".extendlm-artifact-actions button")].map((button) => button.getAttribute("aria-label") + ":" + button.disabled), others: [...view.querySelectorAll(".extendlm-artifact:not(.is-saving) .extendlm-artifact-actions button")].some((button) => button.disabled) } : null;
     const second = await savedTo("Second report");
     await slowDownloads(0);
     await sleep(300);
     const afterSaving = { rows: view.querySelectorAll(".extendlm-artifact.is-saving").length, spinners: view.querySelectorAll(".extendlm-artifact .extendlm-spinner").length };
     // The dialog for an audio overview offers what Gemini Notebook's own dialog offers, row by row.
+    // The dialog opens at once: the list of sources is read while it is open. With no list read before, the
+    // line that counts the sources waits with a spinner, and the button does not wait for it.
+    const readSources = plugin.api.sources.bind(plugin.api);
+    let letSourcesGo = null;
+    plugin.api.sources = async (...args) => { await new Promise((resolve) => (letSourcesGo = resolve)); return readSources(...args); };
+    plugin.sourcesCache = null;
     [...view.querySelectorAll(".extendlm-kind")].find((button) => button.innerText.trim() === "Audio").click();
     const genDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    await wait(() => letSourcesGo !== null, 10000);
+    const sourcesLine = () => genDialog.querySelector(".extendlm-generate-sources > span");
+    const atOnce = { opened: !!genDialog, reading: letSourcesGo !== null, spinner: !!sourcesLine().querySelector(".extendlm-spinner"), line: sourcesLine().innerText.trim(), button: genDialog.querySelector("button.mod-cta").disabled };
+    delete plugin.api.sources;
+    if (letSourcesGo) letSourcesGo();
+    await wait(() => !genDialog.querySelector(".extendlm-generate-sources.is-checking"), 15000);
+    atOnce.after = { spinner: !!sourcesLine().querySelector(".extendlm-spinner"), counted: / sources? will be used\.$/.test(sourcesLine().innerText.trim()) };
     const dropdowns = () => [...genDialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select") && item.querySelector(".setting-item-name").innerText !== "Language").map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
     const pick = async (name, value) => { const select = [...genDialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === name).querySelector("select"); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
     const audioDialog = { deepDive: dropdowns().slice(1) };
@@ -956,15 +1020,18 @@ try {
     await plugin.saveSettings();
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { shown, backedOut, first, setting, second, asked, text, whileSaving, afterSaving, reopening, filtering, copying, audioDialog, otherDialogs };
+    return { shown, backedOut, first, setting, second, asked, text, whileSaving, afterSaving, reopening, filtering, copying, audioDialog, otherDialogs, atOnce };
   `);
   server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !browserItems.includes(artifact));
   assert.deepEqual(studioSave.shown, { title: "Save to vault", folder: FOLDER });
   assert.deepEqual([studioSave.backedOut, studioSave.setting, studioSave.asked], [0, FOLDER + "/Studio", 0]);
   assert.deepEqual([studioSave.first, studioSave.second], [FOLDER + "/Studio/Browser report.md", FOLDER + "/Studio/Second report.md"]);
   assert.ok(studioSave.text.includes("Made by the fake server."));
-  assert.deepEqual(studioSave.whileSaving, { spinner: true, line: "Report · Saving to vault…", buttons: ["Save to vault:true", "Delete:true"], others: false });
+  // The ring stands where the save icon was; the item keeps its own icon.
+  // No row plays audio: a saved audio file opens in Obsidian.
+  assert.deepEqual(studioSave.whileSaving, { play: 0, hover: true, spinner: true, saveIcon: false, kindIcon: true, line: "Report · Saving to vault…", buttons: ["Save to vault:true", "Delete:true"], others: false });
   assert.deepEqual(studioSave.afterSaving, { rows: 0, spinners: 0 });
+  assert.deepEqual(studioSave.atOnce, { opened: true, reading: true, spinner: true, line: "Checking the sources…", button: false, after: { spinner: false, counted: true } });
   assert.deepEqual(studioSave.audioDialog, {
     deepDive: ["Format: Deep dive/Brief/Immersive", "Length: Default/Short/Long"],
     brief: ["Format: Deep dive/Brief/Immersive"],
@@ -1001,8 +1068,12 @@ try {
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="studio"]').click();
     plugin.refreshViews("studio");
+    // While the list is read the tab shows a turning ring with a line that says so.
+    const loadingRow = () => view.querySelector(".extendlm-pane:not(.is-hidden) .extendlm-list-loading");
+    const loading = { spinner: !!loadingRow()?.querySelector(".extendlm-spinner"), text: loadingRow()?.innerText.trim() ?? null };
     const row = (title) => wait(() => [...view.querySelectorAll(".extendlm-artifact")].find((el) => el.innerText.includes(title)), 15000);
     await row("Second of many");
+    loading.left = view.querySelectorAll(".extendlm-list-loading").length;
     const several = () => view.querySelector('.extendlm-studio-filter [aria-label="Choose several Studio items and save them into your vault"]');
     const dialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save Studio items to vault" && m.querySelector(".extendlm-import-row")), 15000);
     const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
@@ -1033,6 +1104,8 @@ try {
     const label = several().innerText.trim();
     several().click();
     let modal = await dialog();
+    // The list of items is what scrolls: the filters above it and the buttons below it stay in place.
+    const scrolls = { list: getComputedStyle(modal.querySelector(".extendlm-note-list")).overflowY, dialog: getComputedStyle(modal.querySelector(".modal-content")).overflowY };
     const rows = listed(modal);
     // The dialog has the same two lists, and starts with the type and the order of the list it was opened from.
     const pickIn = async (cls, value) => { const select = modal.querySelector(".extendlm-import-view " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
@@ -1082,10 +1155,12 @@ try {
     select.dispatchEvent(new Event("change"));
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { label, sorting, inDialog, offered: offered.sort(), beingMade, others, folderOffered, buttons, nothing: !!nothing, counted, summary, each, files, open, marked, narrowed };
+    return { loading, scrolls, label, sorting, inDialog, offered: offered.sort(), beingMade, others, folderOffered, buttons, nothing: !!nothing, counted, summary, each, files, open, marked, narrowed };
   `);
   server.state.notebooks["0"][1].artifacts = server.state.notebooks["0"][1].artifacts.filter((artifact) => !manyItems.includes(artifact));
   assert.deepEqual(many, {
+    loading: { spinner: true, text: "Loading Studio items…", left: 0 },
+    scrolls: { list: "auto", dialog: "hidden" },
     sorting: {
       orders: ["Newest", "Oldest", "A–Z"],
       chosen: "newest",
@@ -1143,6 +1218,7 @@ try {
     plugin.settings.outputLanguage = "pt-BR";
     plugin.openGenerate("audio");
     const dialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Generate a Studio item"), 15000);
+    await wait(() => !dialog.querySelector(".extendlm-generate-sources.is-checking"), 15000);
     const dropdowns = () => [...dialog.querySelectorAll(".setting-item")].filter((item) => item.querySelector("select") && item.querySelector(".setting-item-name").innerText !== "Language").map((item) => item.querySelector(".setting-item-name").innerText + ": " + [...item.querySelector("select").options].map((option) => option.text).join("/"));
     const first = dropdowns().slice(1);
     const startsAt = [...dialog.querySelectorAll(".setting-item")].find((item) => item.querySelector(".setting-item-name")?.innerText === "Language").querySelector("select").selectedOptions[0].text;
@@ -1232,10 +1308,13 @@ try {
   const sourceRow = await inObsidian(`
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="sources"]').click();
-    (await wait(() => view.querySelector('.extendlm-tabs-actions [aria-label="Refresh"]'))).click();
+    (await wait(() => view.querySelector('.extendlm-list-search [aria-label="Refresh"]'))).click();
     const web = await wait(() => [...view.querySelectorAll(".extendlm-source")].find((el) => el.querySelector(".extendlm-source-title")?.innerText === "Web page"), 15000);
     const labelsOf = (row) => [...row.querySelectorAll(".extendlm-source-actions button")].map((button) => button.getAttribute("aria-label"));
     const own = [...view.querySelectorAll(".extendlm-source")].map(labelsOf).find((labels) => labels.some((label) => label.startsWith("Open “")));
+    const labels = labelsOf(web);
+    // Hovering a row's title shows it in full.
+    const hover = web.querySelector(".extendlm-source-title").getAttribute("title");
     const box = web.querySelector('input[type="checkbox"]');
     const checked = box.checked;
     // The download is a link with a file name that is clicked: caught here instead of saved.
@@ -1249,6 +1328,7 @@ try {
     const got = await wait(() => downloads[0], 15000);
     HTMLAnchorElement.prototype.click = clickLink;
     const downloaded = got ? { name: got.name, text: await (await fetch(got.href)).text() } : null;
+    const switchAfterDownload = box.isConnected && box.checked === checked;
     web.querySelector('[aria-label="View text"]').click();
     const modal = await wait(() => q(".modal.extendlm-source-modal").find((m) => m.querySelector(".extendlm-source-text")), 15000);
     const shown = { title: modal.querySelector(".modal-title").innerText, text: modal.querySelector(".extendlm-source-text").innerText.replace(/\\n+/g, " | "), link: modal.querySelector(".extendlm-source-modal-actions a")?.getAttribute("href"), switchKept: box.checked === checked };
@@ -1265,6 +1345,15 @@ try {
     await wait(() => q(".modal.extendlm-source-modal").length === 0, 5000);
     const closed = q(".modal.extendlm-source-modal").length === 0;
     app.workspace.getLeaf(false).detach();
+    // From the row: its save icon turns into a ring while the source is saved, here while the folder is asked for.
+    const rowOfWeb = () => [...view.querySelectorAll(".extendlm-source")].find((el) => el.querySelector(".extendlm-source-title")?.innerText === "Web page");
+    const saveIcon = () => rowOfWeb().querySelector('[aria-label="Save to vault as a note"]');
+    saveIcon().click();
+    const asking = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
+    const rowSaving = { spinner: !!saveIcon().querySelector(".extendlm-spinner"), waits: saveIcon().disabled, icon: !!saveIcon().querySelector("svg"), rings: view.querySelectorAll(".extendlm-source-actions .extendlm-spinner").length };
+    [...asking.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
+    await wait(() => !saveIcon().querySelector(".extendlm-spinner"), 10000);
+    rowSaving.after = { spinner: !!saveIcon().querySelector(".extendlm-spinner"), waits: saveIcon().disabled, icon: !!saveIcon().querySelector("svg") };
     // With no note open there is no folder to start from: the dialog offers one of its own. Every tab
     // that shows a file is emptied; Obsidian still names the note that was open last.
     for (let round = 0; round < 5; round++) {
@@ -1276,7 +1365,7 @@ try {
     }
     const noNote = { tabsWithFile: 0 };
     app.workspace.iterateRootLeaves((leaf) => { if (leaf.getViewState().state?.file) noNote.tabsWithFile++; });
-    web.querySelector('[aria-label="Save to vault as a note"]').click();
+    saveIcon().click();
     const lone = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 15000);
     noNote.offered = lone.querySelector('input[type="text"]').value;
     [...lone.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
@@ -1292,10 +1381,12 @@ try {
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { labels: labelsOf(web), own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder, downloaded, switchAfterDownload: box.checked === checked, noNote };
+    return { labels, hover, own, shown, offered, path: file ? file.path : null, text, closed, setting: plugin.settings.sourceFolder, downloaded, switchAfterDownload, noNote, rowSaving };
   `);
   journal().splice(journal().indexOf(webSource), 1);
   assert.deepEqual(sourceRow.labels, ["View text", "Save to vault as a note", "Download as Markdown"]);
+  assert.equal(sourceRow.hover, "Web page");
+  assert.deepEqual(sourceRow.rowSaving, { spinner: true, waits: true, icon: false, rings: 1, after: { spinner: false, waits: false, icon: true } });
   assert.deepEqual(sourceRow.downloaded, { name: "Web page.md", text: sourceRow.text });
   assert.equal(sourceRow.switchAfterDownload, true);
   assert.deepEqual(sourceRow.noNote, { tabsWithFile: 0, offered: "Gemini Notebook", picker: { placeholder: "Choose a file to add as a source", files: true }, pickerClosed: true });
@@ -1313,10 +1404,10 @@ try {
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="sources"]').click();
     // "Save several…" stands above the list of sources, as it does above the Studio items.
-    const several = await wait(() => view.querySelector('.extendlm-list-actions [aria-label="Import sources as notes"]'));
-    const severalLabel = several.innerText.trim() + (view.querySelector('.extendlm-tabs-actions [aria-label="Import sources as notes"]') ? " (also in the tab bar)" : "");
+    const several = await wait(() => view.querySelector('.extendlm-list-actions [aria-label="Save sources as notes"]'));
+    const severalLabel = several.innerText.trim() + (view.querySelector('.extendlm-tabs-actions [aria-label="Save sources as notes"]') ? " (also in the tab bar)" : "");
     several.click();
-    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
     const rows = [...modal.querySelectorAll(".extendlm-import-row")];
     const offered = rows.map((row) => row.innerText.trim());
     for (const row of rows) if (["Web page", "Second page"].includes(row.innerText.trim())) row.querySelector("input").click();
@@ -1324,19 +1415,22 @@ try {
     input.value = FOLDER + "/Sources";
     input.dispatchEvent(new Event("input"));
     const counted = [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).find((text) => text.startsWith("Selected"));
-    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Import").click();
-    const summary = await wait(() => notices().find((text) => /^Imported /.test(text)), 30000);
+    // The dialog saves into the vault, and its button says so.
+    const saveButtons = [...modal.querySelectorAll("button")].map((button) => button.innerText).filter((text) => text === "Save" || text === "Import");
+    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Save").click();
+    const summary = await wait(() => notices().find((text) => text.startsWith("Saved ") && text.includes(" into ")), 30000);
     const files = app.vault.getFiles().filter((file) => file.path.startsWith(FOLDER + "/Sources/")).map((file) => file.name).sort();
     const text = await app.vault.adapter.read(FOLDER + "/Sources/Second page.md");
     clearNotices();
     view.querySelector('[data-tab="chat"]').click();
-    return { offered, counted, summary, files, text, severalLabel };
+    return { offered, counted, summary, files, text, severalLabel, saveButtons };
   `);
   for (const source of [webSource, secondSource]) journal().splice(journal().indexOf(source), 1);
   assert.equal(importedSources.severalLabel, "Save several…");
   assert.ok(importedSources.offered.includes("Web page") && importedSources.offered.includes("Second page") && !importedSources.offered.includes("Alpha"), "the dialog offers the wrong sources: " + importedSources.offered.join(", "));
   assert.equal(importedSources.counted, "Selected sources · 2");
-  assert.equal(importedSources.summary, "Imported 1 source into " + FOLDER + "/Sources.\n1 source is already in that folder and was left as it is.");
+  assert.equal(importedSources.summary, "Saved 1 source into " + FOLDER + "/Sources.\n1 source is already in that folder and was left as it is.");
+  assert.deepEqual(importedSources.saveButtons, ["Save"]);
   assert.deepEqual(importedSources.files, ["Second page.md", "Web page.md"]);
   assert.equal(importedSources.text, '---\ntype: "notebooklm-source"\nnotebooklm_id: "src-web-2"\n---\n# Second page\n\nMore from the web.\n');
   step("import several sources as notes; one already in the folder is left as it is");
@@ -1353,14 +1447,18 @@ try {
     clearNotices();
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="sources"]').click();
-    view.querySelector('.extendlm-tabs-actions [aria-label="Refresh"]').click();
+    view.querySelector('.extendlm-list-search [aria-label="Refresh"]').click();
+    // While the list is read the tab shows a turning ring with a line that says so.
+    const loadingRow = () => view.querySelector(".extendlm-pane:not(.is-hidden) .extendlm-list-loading");
+    const loading = { spinner: !!loadingRow()?.querySelector(".extendlm-spinner"), text: loadingRow()?.innerText.trim() ?? null };
     const titles = () => [...view.querySelectorAll(".extendlm-source .extendlm-source-title")].map((el) => el.innerText);
     await wait(() => titles().includes("Beta sheet"), 20000);
+    loading.left = view.querySelectorAll(".extendlm-list-loading").length;
     const pane = view.querySelector(".extendlm-pane:not(.is-hidden)");
     const pick = async (cls, value) => { const select = pane.querySelector(".extendlm-list-actions " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
     const options = (cls) => [...pane.querySelectorAll(".extendlm-list-actions " + cls + " option")].map((option) => option.text);
     const original = titles();
-    const list = { types: options(".extendlm-list-type").map((text) => text.replace(/ \\(\\d+\\)$/, "")), all: options(".extendlm-list-type")[0] === "All types (" + original.length + ")", orders: options(".extendlm-list-order"), order: pane.querySelector(".extendlm-list-order").value };
+    const list = { loading, types: options(".extendlm-list-type").map((text) => text.replace(/ \\(\\d+\\)$/, "")), all: options(".extendlm-list-type")[0] === "All types (" + original.length + ")", orders: options(".extendlm-list-order"), order: pane.querySelector(".extendlm-list-order").value };
     await pick(".extendlm-list-type", "youtube");
     list.videos = titles();
     await pick(".extendlm-list-type", "drive_sheets");
@@ -1379,8 +1477,8 @@ try {
     await type("");
     // "Save several…" opens its dialog on the type and the order of this list.
     await pick(".extendlm-list-type", "pdf");
-    pane.querySelector('.extendlm-list-actions [aria-label="Import sources as notes"]').click();
-    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
+    pane.querySelector('.extendlm-list-actions [aria-label="Save sources as notes"]').click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Save sources as notes" && m.querySelector(".extendlm-import-row")), 15000);
     list.dialog = { type: modal.querySelector(".extendlm-import-view .extendlm-list-type").value, order: modal.querySelector(".extendlm-import-view .extendlm-list-order").value, rows: [...modal.querySelectorAll(".extendlm-import-row")].map((row) => row.innerText.trim()) };
     [...modal.querySelectorAll("button")].find((button) => button.innerText === "Cancel").click();
     await wait(() => q(".modal").length === 0, 10000);
@@ -1394,6 +1492,7 @@ try {
   for (const source of typedSources) journal().splice(journal().indexOf(source), 1);
   assert.ok(["All types", "Pasted text", "PDF", "YouTube", "Google Sheets"].every((name) => sourceList.types.includes(name)), "the list of source types lacks some: " + sourceList.types.join(", "));
   assert.deepEqual({ ...sourceList, types: null }, {
+    loading: { spinner: true, text: "Loading sources…", left: 0 },
     types: null,
     all: true,
     orders: ["Original order", "A–Z"],
@@ -1408,6 +1507,379 @@ try {
     back: true,
   });
   step("the list of sources is searched, narrowed to one type and sorted; its dialog starts the same way");
+
+  // "Add files" lists the vault's files to tick, with a search, the types and an order, and sends the ticked
+  // ones as sources. The dialog is the question: nothing more is asked.
+  const sourcesBeforeAdd = journal().length;
+  const adding = await inObsidian(`
+    clearNotices();
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    await app.vault.create(FOLDER + "/Pick one.md", "The first pick.");
+    await app.vault.create(FOLDER + "/Pick two.md", "The second pick.");
+    await app.vault.create(FOLDER + "/Pick three.txt", "The third pick, a text file.");
+    view.querySelector('[data-tab="sources"]').click();
+    await sleep(300);
+    const button = [...view.querySelectorAll(".extendlm-tabs-actions button")].find((item) => item.innerText.trim() === "Add files");
+    const state = { tip: button.getAttribute("aria-label") };
+    button.click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Add files" && m.querySelector(".extendlm-import-row")), 15000);
+    const titles = () => [...modal.querySelectorAll(".extendlm-import-row .extendlm-import-title")].map((el) => el.innerText);
+    const pick = async (cls, value) => { const select = modal.querySelector(".extendlm-import-view " + cls); select.value = value; select.dispatchEvent(new Event("change")); await sleep(200); };
+    const press = (label) => [...modal.querySelectorAll("button")].find((item) => item.innerText === label).click();
+    const counted = () => [...modal.querySelectorAll(".setting-item-name")].map((el) => el.innerText).find((text) => text.startsWith("Selected"));
+    const filter = modal.querySelector('input[type="search"]');
+    state.folderField = !!modal.querySelector('input[type="text"]');
+    state.orders = [...modal.querySelectorAll(".extendlm-import-view .extendlm-list-order option")].map((option) => option.text);
+    // The files that changed last come first.
+    state.newestFirst = titles().slice(0, 3).sort();
+    state.types = [...modal.querySelectorAll(".extendlm-import-view .extendlm-list-type option")].map((option) => option.text.replace(/ \\(\\d+\\)$/, ""));
+    // A file the notebook already has says so.
+    const marks = [...modal.querySelectorAll(".extendlm-import-row")].map((row) => ({ title: row.querySelector(".extendlm-import-title").innerText, detail: row.querySelector(".extendlm-import-detail").innerText }));
+    state.inNotebook = marks.filter((row) => row.detail.endsWith("· in notebook")).map((row) => row.title.split("/").pop());
+    state.pickMarked = marks.filter((row) => /Pick /.test(row.title) && row.detail.includes("in notebook")).length;
+    // The list of folders narrows the files to one folder and what lies below it.
+    const folderSelect = modal.querySelector(".extendlm-import-view .extendlm-list-folder");
+    const inFolder = async (value) => { folderSelect.value = value; folderSelect.dispatchEvent(new Event("change")); await sleep(200); };
+    const sub = [...folderSelect.options].map((option) => option.value).find((value) => value.startsWith(FOLDER + "/"));
+    state.folders = { first: folderSelect.options[0].text.replace(/ \\(\\d+\\)$/, ""), hasTestFolder: [...folderSelect.options].some((option) => option.value === FOLDER), row: [...modal.querySelector(".extendlm-import-view").children].map((child) => child.className.split(" ").pop()) };
+    const everything = titles().length;
+    await inFolder(sub);
+    state.inSubfolder = { found: !!sub, some: titles().length > 0, fewer: titles().length < everything, all: titles().every((title) => title.startsWith(sub + "/")) };
+    await inFolder(FOLDER);
+    state.withSubfolders = titles().some((title) => title.startsWith(sub + "/")) && titles().some((title) => title.startsWith(FOLDER + "/Pick"));
+    await inFolder("/");
+    state.backToAll = titles().length === everything;
+    filter.value = "pick";
+    filter.dispatchEvent(new Event("input"));
+    await sleep(200);
+    state.searched = [...modal.querySelectorAll(".extendlm-import-row")].map((row) => row.querySelector(".extendlm-import-title").innerText + " | " + row.querySelector(".extendlm-import-detail").innerText).sort();
+    await pick(".extendlm-list-type", "note");
+    state.notes = titles().sort();
+    press("Select visible");
+    state.twoTicked = counted();
+    await pick(".extendlm-list-type", "");
+    [...modal.querySelectorAll(".extendlm-import-row")].find((row) => row.innerText.includes("Pick three.txt")).querySelector("input").click();
+    state.threeTicked = counted();
+    press("Add");
+    state.summary = await wait(() => notices().find((text) => text.includes("3 added")), 60000);
+    // No second question about sending several.
+    state.dialogsAfter = q(".modal").length;
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return state;
+  `);
+  // What the dialog marked as in the notebook is in the notebook, and it marked something.
+  const journalTitles = journal().map((source) => source.title);
+  assert.ok(adding.inNotebook.length > 0 && adding.inNotebook.every((title) => journalTitles.includes(title)), "the Add files dialog marks the wrong files as in the notebook: " + JSON.stringify(adding.inNotebook) + " of " + JSON.stringify(journalTitles));
+  const pickedTitles = journal().filter((source) => /^Pick /.test(source.title)).map((source) => source.title).sort();
+  assert.deepEqual(pickedTitles, ["Pick one", "Pick three.txt", "Pick two"], "Add files sent the wrong files");
+  assert.equal(journal().length - sourcesBeforeAdd, 3);
+  assert.ok(["All types", "Note", "Text file"].every((name) => adding.types.includes(name)), "the Add files dialog lacks types: " + adding.types.join(", "));
+  assert.deepEqual({ ...adding, types: null, inNotebook: null }, {
+    tip: "Choose files of your vault and send them to the notebook as sources",
+    types: null,
+    inNotebook: null,
+    pickMarked: 0,
+    folderField: false,
+    orders: ["Newest", "Oldest", "A–Z"],
+    newestFirst: [FOLDER + "/Pick one", FOLDER + "/Pick three.txt", FOLDER + "/Pick two"],
+    folders: { first: "All folders", hasTestFolder: true, row: ["extendlm-list-type", "extendlm-list-folder", "extendlm-list-order"] },
+    inSubfolder: { found: true, some: true, fewer: true, all: true },
+    withSubfolders: true,
+    backToAll: true,
+    searched: [FOLDER + "/Pick one | Note", FOLDER + "/Pick three.txt | Text file", FOLDER + "/Pick two | Note"],
+    notes: [FOLDER + "/Pick one", FOLDER + "/Pick two"],
+    twoTicked: "Selected files · 2",
+    threeTicked: "Selected files · 3",
+    summary: "“Journal”: 3 added, 0 updated, 0 unchanged.",
+    dialogsAfter: 0,
+  });
+  for (const source of journal().filter((item) => /^Pick /.test(item.title))) journal().splice(journal().indexOf(source), 1);
+  await inObsidian(`await plugin.sources(true); return true;`);
+  step("Add files ticks several files of the vault in one dialog and sends them as sources");
+
+  // "Import folder" sends the files of a folder to the notebook as sources, once. With auto sync the folder is
+  // kept in sync: a file that is added later goes by itself, each file once, as far as the notebook has room.
+  // "Synced folders" lists the folders with auto sync and removes one. The gauge shows what the plan allows.
+  const sourcesBeforeWatch = journal().length;
+  const watching = await inObsidian(`
+    clearNotices();
+    const setServer = (values) => requestUrl({ url: ${JSON.stringify(server.origin)} + "/__set", method: "POST", contentType: "application/json", body: JSON.stringify(values) });
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const inbox = FOLDER + "/Inbox";
+    const clips = FOLDER + "/Clips";
+    const once = FOLDER + "/Once";
+    for (const folder of [inbox, clips, once]) await app.vault.createFolder(folder);
+    await app.vault.create(inbox + "/First clip.md", "The first clip.");
+    await app.vault.create(inbox + "/Second clip.md", "The second clip.");
+    await app.vault.create(inbox + "/Empty.md", "");
+    await app.vault.create(clips + "/Other clip.md", "Another clip.");
+    await app.vault.create(once + "/Single clip.md", "A clip that is imported once.");
+    view.querySelector('[data-tab="sources"]').click();
+    await sleep(300);
+    const tabButtons = () => [...view.querySelectorAll(".extendlm-tabs-actions button")];
+    const importButton = () => tabButtons().find((button) => button.innerText.trim() === "Import folder");
+    const syncedIcon = () => view.querySelector('.extendlm-list-search [aria-label*="synced folder"]');
+    const importDialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Import folder"), 15000);
+    const syncedDialog = () => wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Synced folders"), 15000);
+    const noDialog = () => wait(() => q(".modal").length === 0, 10000);
+    const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText.trim() === label).click();
+    const sentNotice = (count, folder) => wait(() => notices().find((text) => text.startsWith("Sent " + count + " new file") && text.includes(folder + "”")), 30000);
+    const lines = (modal) => [...modal.querySelectorAll(".extendlm-watch-info > div")].map((el) => el.innerText);
+    const rows = (modal) => [...modal.querySelectorAll(".extendlm-watch-list .setting-item")].map((item) => [item.querySelector(".setting-item-name").innerText, item.querySelector(".setting-item-description").innerText, [...item.querySelectorAll("button")].map((button) => button.innerText.trim()).join(",")].join(" | "));
+    const footer = (modal) => { const item = [...modal.querySelectorAll(".modal-content > .setting-item")].pop(); return item.querySelector(".setting-item-name").innerText + " | " + [...item.querySelectorAll("button")].map((button) => button.innerText.trim()).join(","); };
+    // The folder is a search field with the vault's folders under it.
+    const folderField = (modal) => modal.querySelector("input.extendlm-folder-search");
+    const offers = () => { const box = q(".suggestion-container").pop(); return box ? [...box.querySelectorAll(".suggestion-item")].map((item) => item.innerText) : []; };
+    const typeFolder = async (modal, value) => { const input = folderField(modal); input.value = value; input.dispatchEvent(new Event("input")); await sleep(200); };
+    const syncSwitch = (modal) => modal.querySelector(".extendlm-folder-sync .checkbox-container");
+    const syncText = (modal) => modal.querySelector(".extendlm-folder-sync .setting-item-description").innerText;
+    // The tab bar has the three ways to add to the notebook; the tab's tools stand after the search field.
+    const searchRow = () => view.querySelector(".extendlm-pane:not(.is-hidden) .extendlm-list-search");
+    const state = {
+      labelled: tabButtons().map((button) => button.innerText.trim()).filter(Boolean),
+      tabBarIcons: tabButtons().filter((button) => !button.innerText.trim()).length,
+      searchRow: [...searchRow().children].map((child) => (child.tagName === "INPUT" ? "search" : child.getAttribute("aria-label"))),
+      syncedIconAtFirst: !!syncedIcon(),
+    };
+    // Once, without auto sync: the files go, and the folder is not kept in sync.
+    importButton().click();
+    let modal = await importDialog();
+    state.autoSyncOff = !syncSwitch(modal).classList.contains("is-enabled");
+    // The folder is not typed out: clicking the field lists the vault's folders by path, without the vault's
+    // top folder and without an offer to create one. Typing narrows the list, and a click picks a folder.
+    // The dialog gives its button the focus a moment after it opens: the list does not open by itself.
+    await sleep(300);
+    const field = folderField(modal);
+    const openedByItself = offers().length > 0;
+    field.focus();
+    const all = (await wait(() => (offers().length ? offers() : null), 5000)) || [];
+    const byPath = [...all].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+    state.folders = { select: !!modal.querySelector("select"), openedByItself, placeholder: field.getAttribute("placeholder"), lists: [inbox, clips, once, FOLDER].every((folder) => all.includes(folder)), top: all.some((folder) => folder === "" || folder === "/"), create: all.some((text) => text.startsWith("Create folder")), sorted: JSON.stringify(all) === JSON.stringify(byPath) };
+    field.value = "inb";
+    field.dispatchEvent(new Event("input"));
+    const narrowed = (await wait(() => (offers().length > 0 && offers().length < all.length ? offers() : null), 5000)) || [];
+    state.folders.narrowed = narrowed.length > 0 && narrowed.includes(inbox) && narrowed.every((folder) => folder.toLowerCase().includes("inb"));
+    [...q(".suggestion-container").pop().querySelectorAll(".suggestion-item")].find((item) => item.innerText === inbox).click();
+    await sleep(300);
+    state.folders.picked = field.value === inbox;
+    state.folders.info = lines(modal)[0];
+    // With a choice in the field, a click on it shows the whole list again, the choice marked.
+    field.click();
+    state.folders.wholeAgain = !!(await wait(() => offers().length === all.length, 5000));
+    state.folders.marked = [...q(".suggestion-container").pop().querySelectorAll(".suggestion-item.extendlm-chosen-folder")].map((item) => item.innerText === inbox);
+    state.syncText = syncText(modal);
+    await typeFolder(modal, "");
+    state.top = lines(modal)[0];
+    await typeFolder(modal, once);
+    state.info = await wait(() => (lines(modal).length === 2 ? lines(modal) : null), 15000);
+    state.buttons = [...modal.querySelectorAll("button")].map((button) => button.innerText.trim()).filter(Boolean);
+    press(modal, "Import");
+    state.once = await sentNotice(1, "Once");
+    state.closes = !!(await noDialog());
+    state.afterOnce = { synced: plugin.settings.watches.length, icon: !!syncedIcon() };
+    // A second time there is nothing to import: the dialog says so and stays. The list of folders is read
+    // again every time the dialog opens: a folder that was made in the meantime is in it.
+    const madeLater = FOLDER + "/Made later";
+    await app.vault.createFolder(madeLater);
+    clearNotices();
+    importButton().click();
+    modal = await importDialog();
+    await sleep(300);
+    folderField(modal).focus();
+    state.fresh = !!(await wait(() => offers().includes(madeLater), 5000));
+    await typeFolder(modal, once);
+    state.infoAgain = lines(modal)[0];
+    press(modal, "Import");
+    state.nothing = await wait(() => notices().find((text) => text.includes("already has every file")), 10000);
+    state.stays = q(".modal").length === 1;
+    // With auto sync: the folder is imported and kept in sync from then on.
+    clearNotices();
+    await typeFolder(modal, inbox);
+    syncSwitch(modal).click();
+    press(modal, "Import");
+    state.first = await sentNotice(2, "Inbox");
+    state.started = notices().find((text) => text.includes("is kept in sync with")) ?? null;
+    await noDialog();
+    await wait(() => syncedIcon(), 10000);
+    state.tipOne = syncedIcon().getAttribute("aria-label");
+    clearNotices();
+    importButton().click();
+    modal = await importDialog();
+    await typeFolder(modal, clips);
+    syncSwitch(modal).click();
+    press(modal, "Import");
+    state.second = await sentNotice(1, "Clips");
+    await noDialog();
+    // The dialog says of a folder that it is kept in sync already.
+    importButton().click();
+    modal = await importDialog();
+    await typeFolder(modal, inbox);
+    state.alreadySynced = syncText(modal).endsWith("This folder is already kept in sync with “Journal”.");
+    press(modal, "Cancel");
+    await noDialog();
+    state.watched = plugin.settings.watches.map((watch) => watch.folder + " for " + watch.notebookId);
+    state.tipTwo = syncedIcon().getAttribute("aria-label");
+    state.searchRowSynced = [...searchRow().children].map((child) => (child.tagName === "INPUT" ? "search" : child.getAttribute("aria-label").split(":")[0]));
+    // "Synced folders" lists them with what is left in each.
+    syncedIcon().click();
+    modal = await syncedDialog();
+    state.listTwo = rows(modal);
+    state.footerTwo = footer(modal);
+    press(modal, "Close");
+    await noDialog();
+    // A file that is added later waits until it is whole, then goes by itself. Not in the folder that was imported once.
+    clearNotices();
+    await app.vault.create(clips + "/Third clip.md", "The third clip.");
+    await app.vault.create(once + "/Later in once.md", "Not sent: its folder was imported once.");
+    await plugin.syncWatchedFolders();
+    state.tooSoon = notices().filter((text) => text.startsWith("Sent")).length;
+    plugin.watchSettle = { note: 0, file: 0 };
+    await plugin.syncWatchedFolders();
+    state.later = await sentNotice(1, "Clips");
+    // A file that changes is not sent again, and a file that is deleted leaves its source.
+    clearNotices();
+    await app.vault.modify(app.vault.getFileByPath(inbox + "/First clip.md"), "The first clip, reworded.");
+    await app.vault.delete(app.vault.getFileByPath(inbox + "/Second clip.md"));
+    await plugin.syncWatchedFolders();
+    state.afterChange = notices().filter((text) => text.startsWith("Sent")).length;
+    // A full notebook: said once, and the file goes when there is room again.
+    const count = (await plugin.sources(true)).filter((source) => source.kind === "source").length;
+    await setServer({ sourceLimit: count });
+    plugin.limitsCache.clear();
+    await app.vault.create(inbox + "/Fourth clip.md", "The fourth clip.");
+    await plugin.syncWatchedFolders();
+    state.full = notices().find((text) => text.includes("is full")) ?? null;
+    state.fullKept = plugin.settings.watches.map((watch) => watch.full === true);
+    clearNotices();
+    await plugin.syncWatchedFolders();
+    state.fullAgain = notices().filter((text) => text.includes("is full")).length;
+    // A folder that is removed is not kept in sync any more; the other is.
+    syncedIcon().click();
+    modal = await syncedDialog();
+    state.listFull = rows(modal);
+    [...modal.querySelectorAll(".extendlm-watch-list .setting-item")].find((item) => item.querySelector(".setting-item-name").innerText === clips).querySelector("button").click();
+    state.removed = await wait(() => notices().find((text) => text.includes("no longer kept in sync")), 10000);
+    state.listAfterRemove = await wait(() => (rows(modal).length === 1 ? rows(modal).map((row) => row.split(" | ")[0]).concat(footer(modal)) : null), 10000);
+    await app.vault.create(clips + "/Fifth clip.md", "Not sent: its folder is no longer kept in sync.");
+    await setServer({ sourceLimit: 300 });
+    plugin.limitsCache.clear();
+    clearNotices();
+    press(modal, "Sync now");
+    state.room = await sentNotice(1, "Inbox");
+    state.fullCleared = plugin.settings.watches.map((watch) => watch.full === true);
+    await wait(() => rows(modal).length === 1 && /1 new file is empty/.test(rows(modal)[0]) && !/full/.test(rows(modal)[0]), 15000);
+    press(modal, "Close");
+    await noDialog();
+    // The gauge at the top right, between the accounts' reload and the gear: the plan, how full the notebook
+    // is, and the usage meter.
+    const topRight = [...view.querySelectorAll(".extendlm-account-row button")].map((button) => button.getAttribute("aria-label"));
+    state.gaugeBetween = topRight.indexOf("Gemini Notebook limits and usage") === topRight.indexOf("Read the Google accounts and notebooks from your browser again") + 1 && topRight.indexOf("Plugin settings") === topRight.indexOf("Gemini Notebook limits and usage") + 1;
+    state.gaugeInSources = !!view.querySelector('.extendlm-tabs-actions [aria-label="Gemini Notebook limits and usage"]');
+    view.querySelector('.extendlm-account-row [aria-label="Gemini Notebook limits and usage"]').click();
+    const limits = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Gemini Notebook limits" && m.querySelector(".extendlm-limit-value")), 20000);
+    state.limits = [...limits.querySelectorAll(".setting-item")].filter((item) => item.querySelector(".setting-item-name").innerText).map((item) => item.querySelector(".setting-item-name").innerText + ": " + (item.querySelector(".extendlm-limit-value")?.innerText ?? item.querySelector(".setting-item-description").innerText));
+    state.limitNotes = [...limits.querySelectorAll(".setting-item")].filter((item) => item.querySelector(".extendlm-limit-value") && item.querySelector(".setting-item-description").innerText).map((item) => item.querySelector(".setting-item-description").innerText.replace(/Starts anew .*/, "Starts anew WHEN."));
+    press(limits, "Close");
+    await noDialog();
+    // Removing the last folder leaves the sources where they are, and the icon for the list goes.
+    clearNotices();
+    syncedIcon().click();
+    modal = await syncedDialog();
+    modal.querySelector(".extendlm-watch-list .setting-item button").click();
+    await wait(() => plugin.settings.watches.length === 0, 10000);
+    state.listAtEnd = await wait(() => (rows(modal).length === 0 ? modal.querySelector(".modal-content > .extendlm-muted")?.innerText ?? "no line" : null), 10000);
+    state.footerAtEnd = footer(modal);
+    press(modal, "Close");
+    await wait(() => !syncedIcon(), 10000);
+    state.iconAtEnd = !!syncedIcon();
+    plugin.watchSettle = { note: 120000, file: 20000 };
+    clearNotices();
+    view.querySelector('[data-tab="chat"]').click();
+    return state;
+  `);
+  const clipTitles = journal().filter((source) => / clip$/.test(source.title)).map((source) => source.title).sort();
+  const inboxFolder = FOLDER + "/Inbox";
+  const clipsFolder = FOLDER + "/Clips";
+  const onceFolder = FOLDER + "/Once";
+  const idle = "The notebook has every file of the folder.";
+  const emptyWaits = "1 new file is empty or still being written, and is sent when it is done.";
+  const syncDesc = "Keep the folder in sync: a file that is added to it later is sent to the notebook by itself. Each file is sent once; a file you change later is not sent again, and deleting or moving a file leaves its source in the notebook.";
+  assert.deepEqual(clipTitles, ["First clip", "Fourth clip", "Other clip", "Second clip", "Single clip", "Third clip"], "the folders sent the wrong files");
+  assert.equal(journal().length - sourcesBeforeWatch, 6);
+  assert.ok(!journal().some((source) => source.title === "Empty" || source.title === "Later in once"), "an empty file, or a file of a folder that was imported once, was sent");
+  assert.deepEqual(watching, {
+    labelled: ["Send open file as source", "Add files", "Import folder"],
+    tabBarIcons: 0,
+    searchRow: ["search", "Import notebook notes", "Sync linked notes", "Refresh"],
+    syncedIconAtFirst: false,
+    autoSyncOff: true,
+    folders: {
+      select: false,
+      openedByItself: false,
+      placeholder: "Choose a folder…",
+      lists: true,
+      top: false,
+      create: false,
+      sorted: true,
+      narrowed: true,
+      picked: true,
+      info: "2 files of this folder are not in the notebook yet and are imported now.",
+      wholeAgain: true,
+      marked: [true],
+    },
+    syncText: syncDesc,
+    top: "Choose a folder of your vault. The vault's top folder cannot be imported.",
+    info: ["1 file of this folder is not in the notebook yet and is imported now.", "“Journal” has " + sourcesBeforeWatch + " of 300 sources."],
+    buttons: ["Import", "Cancel"],
+    once: "Sent 1 new file from “" + onceFolder + "” to “Journal”.",
+    closes: true,
+    afterOnce: { synced: 0, icon: false },
+    fresh: true,
+    infoAgain: "The notebook already has every file of this folder.",
+    nothing: "The notebook already has every file of this folder.",
+    stays: true,
+    first: "Sent 2 new files from “" + inboxFolder + "” to “Journal”.",
+    started: "“" + inboxFolder + "” is kept in sync with “Journal”.",
+    tipOne: "1 synced folder: its new files are sent as sources",
+    second: "Sent 1 new file from “" + clipsFolder + "” to “Journal”.",
+    alreadySynced: true,
+    watched: [inboxFolder + " for nb-journal", clipsFolder + " for nb-journal"],
+    tipTwo: "2 synced folders: their new files are sent as sources",
+    searchRowSynced: ["search", "2 synced folders", "Import notebook notes", "Sync linked notes", "Refresh"],
+    listTwo: [inboxFolder + " | Sent to “Journal”. " + emptyWaits + " | Remove", clipsFolder + " | Sent to “Journal”. " + idle + " | Remove"],
+    footerTwo: "2 folders are kept in sync | Sync now,Close",
+    tooSoon: 0,
+    later: "Sent 1 new file from “" + clipsFolder + "” to “Journal”.",
+    afterChange: 0,
+    full: "“Journal” is full (" + (sourcesBeforeWatch + 5) + " sources). New files in “" + inboxFolder + "” wait until there is room.",
+    fullKept: [true, false],
+    fullAgain: 0,
+    listFull: [inboxFolder + " | Sent to “Journal”. The notebook is full: new files wait until there is room. " + emptyWaits + " | Remove", clipsFolder + " | Sent to “Journal”. " + idle + " | Remove"],
+    removed: "“" + clipsFolder + "” is no longer kept in sync. Its sources stay in the notebook.",
+    listAfterRemove: [inboxFolder, "1 folder is kept in sync | Sync now,Close"],
+    room: "Sent 1 new file from “" + inboxFolder + "” to “Journal”.",
+    fullCleared: [false],
+    limits: [
+      "Plan: Google AI Pro",
+      "Sources in “Journal”: " + (sourcesBeforeWatch + 6) + " of 300",
+      watching.limits[2],
+      "5-hour usage: 73% left",
+      "Weekly usage: 91% left",
+      "Not enough left now for: Video overview",
+    ],
+    gaugeBetween: true,
+    gaugeInSources: false,
+    limitNotes: ["Your plan takes up to 300 sources in one notebook.", "Your plan takes up to 500 notebooks in this account.", "Starts anew WHEN."],
+    listAtEnd: "No folder is kept in sync. “Import folder” with auto sync adds one.",
+    footerAtEnd: " | Close",
+    iconAtEnd: false,
+  });
+  assert.match(watching.limits[2], /^Notebooks: \d+ of 500$/);
+  // The later steps count the notebook's sources: the clips leave it again.
+  for (const source of journal().filter((item) => / clip$/.test(item.title))) journal().splice(journal().indexOf(source), 1);
+  await inObsidian(`await plugin.sources(true); return true;`);
+  step("Import folder sends a folder's files once or keeps the folder in sync; Synced folders lists and removes them; the gauge shows the limits");
 
   const oldIds = journal().map((source) => source.id);
   const attachments = await inObsidian(`
@@ -1535,11 +2007,17 @@ try {
     const file = await savedNote(null);
     sync.first = plugin.settings.chatNote?.path === file?.path;
     sync.setting = plugin.settings.chatSync;
+    // Once a chat note is in sync, a lit icon after "Save entire chat" says so.
+    sync.icon = !!view.querySelector(".extendlm-chat-actions .extendlm-chat-sync-icon.is-active");
     const text = file ? await app.vault.read(file) : "";
     app.workspace.getLeaf(false).detach();
-    // The next chat goes there without a question.
+    // The entire chat asks again: the dialog starts with the remembered folder, its switch on, and with auto
+    // sync as it was left.
     clearNotices();
     saveButton().click();
+    dialog = await saveDialog();
+    const again = { folder: dialog.querySelector('input[type="text"]').value, remembers: dialog.querySelector(".checkbox-container").classList.contains("is-enabled"), sync: dialog.querySelector(".extendlm-chat-sync .checkbox-container").classList.contains("is-enabled") };
+    press(dialog, "Save");
     const second = await savedNote(file ? file.path : null);
     // Only the chat note that was saved last is kept in sync.
     sync.second = plugin.settings.chatNote?.path === second?.path;
@@ -1553,10 +2031,11 @@ try {
     sync.afterSingle = plugin.settings.chatNote?.path === second?.path;
     app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
-    return { afterCancel, afterReplace, offered, backedOut, saved, sync, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText, field };
+    return { afterCancel, afterReplace, offered, backedOut, saved, sync, again, path: file ? file.path : null, text, setting: plugin.settings.chatFolder, second: second ? second.path : null, asked, single: single ? single.path : null, singleText, field };
   `);
   assert.deepEqual([replaced.offered, replaced.backedOut], [FOLDER, { saved: 0, setting: "", active: "Alpha" }]);
   assert.deepEqual([replaced.setting, replaced.asked], [FOLDER + "/Chats", 0]);
+  assert.deepEqual(replaced.again, { folder: FOLDER + "/Chats", remembers: true, sync: true });
   assert.match(replaced.second, /^ExtendLM plugin test\/Chats\/Chat with Journal \d{4}-\d{2}-\d{2} .+\.md$/);
   assert.notEqual(replaced.second, replaced.path);
   assert.deepEqual(replaced.field, { placeholder: "Vault's top folder", hint: "Where the note goes. Empty means the vault's top folder. Pick a folder, or type a new name and it is created.", offer: "Create folder “" + FOLDER + "/Chats”" });
@@ -1569,6 +2048,7 @@ try {
   assert.ok(replaced.text.includes("> [!question]\n> Asked in the browser?\n\nYes, in the browser [1].\n\n[1] [[" + citedNote + "]]: quoted"), "the saved chat has no question, answer or link: " + replaced.text.slice(0, 300));
   assert.ok(replaced.text.includes("> [!question]\n> Asked later in the browser?\n\nLater, yes."));
   assert.deepEqual(replaced.sync, {
+    icon: true,
     name: "Auto sync",
     offAtFirst: true,
     textOff: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync.",
@@ -1598,11 +2078,11 @@ try {
     await wait(() => view.querySelectorAll(".extendlm-question").length === 30, 20000);
     const shown = { first: view.querySelector(".extendlm-question").innerText, kept: plugin.savedChat("nb-journal").turns.length };
     const row = view.querySelector(".extendlm-chat-actions");
-    const rowButton = (text) => [...row.querySelectorAll("button")].find((item) => item.innerText.trim() === text);
+    const rowButton = (text) => [...row.querySelectorAll("button.extendlm-small-button")].find((item) => item.innerText.trim() === text);
     const seen = [];
     const watcher = new MutationObserver(() => {
-      const turning = [...row.querySelectorAll("button")].find((item) => item.querySelector(".extendlm-spinner"));
-      if (turning) seen.push(turning.innerText.trim() + ", both wait: " + [...row.querySelectorAll("button")].every((item) => item.disabled));
+      const turning = [...row.querySelectorAll("button.extendlm-small-button")].find((item) => item.querySelector(".extendlm-spinner"));
+      if (turning) seen.push(turning.innerText.trim() + ", both wait: " + [...row.querySelectorAll("button.extendlm-small-button")].every((item) => item.disabled));
     });
     watcher.observe(row, { childList: true, subtree: true });
     const target = await app.vault.create("Long chat.md", "");
@@ -1610,30 +2090,35 @@ try {
     await sleep(400);
     const editor = app.workspace.getMostRecentLeaf(app.workspace.rootSplit).view.editor;
     const callouts = (text) => text.split("> [!question]").length - 1;
-    rowButton("Insert entire chat").click();
+    rowButton("Insert entire chat into note").click();
     await wait(() => callouts(editor.getValue()) >= 30, 20000);
     const inserted = { callouts: callouts(editor.getValue()), first: editor.getValue().startsWith("> [!question]\\n> Long question 1?"), last: editor.getValue().includes("Long answer 35.") };
     rowButton("Save entire chat").click();
+    // The entire chat always asks where it goes: the dialog starts with the remembered folder, its switch on.
+    const asking = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
+    const askedWhere = asking ? { folder: asking.querySelector('input[type="text"]').value, remembers: asking.querySelector(".checkbox-container").classList.contains("is-enabled") } : null;
+    if (asking) [...asking.querySelectorAll("button")].find((button) => button.innerText === "Save").click();
     const file = await wait(() => { const active = app.workspace.getActiveFile(); return active && active.basename.startsWith("Chat with Journal") && active; }, 20000);
     const text = file ? await app.vault.read(file) : "";
     await sleep(300);
     watcher.disconnect();
     const saved = { callouts: callouts(text), first: text.includes("Long question 1?"), last: text.includes("Long answer 35.") };
-    const after = [...row.querySelectorAll("button")].map((item) => item.innerText.trim() + ", waits: " + item.disabled + ", turns: " + !!item.querySelector(".extendlm-spinner"));
+    const after = [...row.querySelectorAll("button.extendlm-small-button")].map((item) => item.innerText.trim() + ", waits: " + item.disabled + ", turns: " + !!item.querySelector(".extendlm-spinner"));
     app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
     await app.vault.delete(target);
     clearNotices();
     const kept = plugin.settings.chatNote;
     const synced = kept ? { thisNote: kept.path === file?.path, conversation: kept.conversationId, turns: kept.turns } : null;
-    return { shown, seen: [...new Set(seen)], inserted, saved, after, synced, sidebar: view.querySelectorAll(".extendlm-question").length };
+    return { shown, seen: [...new Set(seen)], inserted, askedWhere, saved, after, synced, sidebar: view.querySelectorAll(".extendlm-question").length };
   `);
   assert.deepEqual(long, {
+    askedWhere: { folder: FOLDER + "/Chats", remembers: true },
     shown: { first: "Long question 6?", kept: 30 },
-    seen: ["Insert entire chat, both wait: true", "Save entire chat, both wait: true"],
+    seen: ["Insert entire chat into note, both wait: true", "Save entire chat, both wait: true"],
     inserted: { callouts: 35, first: true, last: true },
     saved: { callouts: 35, first: true, last: true },
-    after: ["Insert entire chat, waits: false, turns: false", "Save entire chat, waits: false, turns: false"],
+    after: ["Insert entire chat into note, waits: false, turns: false", "Save entire chat, waits: false, turns: false"],
     synced: { thisNote: true, conversation: "conv-long", turns: 35 },
     sidebar: 30,
   });
@@ -1657,11 +2142,8 @@ try {
     // What the user wrote into the note stays where it is.
     await app.vault.append(file, "\\nMy own remark.\\n");
     // The dialog that asks where the chat is saved names the note that is in sync, and has "Sync now".
-    const chatFolder = plugin.settings.chatFolder;
-    plugin.settings.chatFolder = "";
     [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
     const dialog = await wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
-    plugin.settings.chatFolder = chatFolder;
     const row = dialog.querySelector(".extendlm-chat-sync");
     const shown = { name: row.querySelector(".setting-item-name").innerText, text: row.querySelector(".setting-item-description").innerText.replace(synced.path, "PATH"), buttons: [...row.querySelectorAll("button")].map((button) => button.innerText.trim()) };
     const syncNow = row.querySelector("button");
@@ -1728,19 +2210,50 @@ try {
     const before = await app.vault.read(file);
     await plugin.syncChat(true);
     const other = { notice: notices().find((item) => item.includes("newer chat")) ?? null, same: (await app.vault.read(file)) === before, sidebarLast: [...view.querySelectorAll(".extendlm-question")].pop().innerText, still: plugin.settings.chatNote?.path === synced.path };
-    clearNotices();
-    await app.vault.delete(file);
-    await plugin.syncChat(true);
-    const gone = { notice: (notices().find((item) => item.includes("no longer in the vault")) ?? "").replace(synced.path, "PATH"), record: plugin.settings.chatNote ?? null, remade: !!app.vault.getFileByPath(synced.path) };
-    plugin.settings.chatSync = false;
-    const chatFolder = plugin.settings.chatFolder;
-    plugin.settings.chatFolder = "";
+    // The lit icon after "Save entire chat" opens a dialog that names the note in sync, with the switch,
+    // "Sync now" and "Open note". Switched off there, the icon is no longer lit.
+    const syncIcon = () => view.querySelector(".extendlm-chat-actions .extendlm-chat-sync-icon");
+    const icon = { lit: syncIcon()?.classList.contains("is-active") ?? null, tip: (syncIcon()?.getAttribute("aria-label") ?? "").replace(synced.path, "PATH") };
+    syncIcon().click();
+    const syncDialog = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Chat auto sync"), 10000);
+    const iconRow = syncDialog.querySelector(".extendlm-chat-sync");
+    icon.text = iconRow.querySelector(".setting-item-description").innerText.replace(synced.path, "PATH");
+    icon.buttons = [...syncDialog.querySelectorAll("button")].map((button) => button.innerText.trim()).filter(Boolean);
+    iconRow.querySelector(".checkbox-container").click();
+    icon.off = { setting: plugin.settings.chatSync, lit: syncIcon().classList.contains("is-active"), tip: syncIcon().getAttribute("aria-label").replace(synced.path, "PATH") };
+    iconRow.querySelector(".checkbox-container").click();
+    icon.onAgain = { setting: plugin.settings.chatSync, lit: syncIcon().classList.contains("is-active") };
+    [...syncDialog.querySelectorAll("button")].find((button) => button.innerText === "Close").click();
+    await wait(() => q(".modal").length === 0, 10000);
+    // Auto sync is turned on and off in the dialog that saves the entire chat, and the switch counts at once:
+    // switched off, the note is no longer brought up to date, also when the dialog is cancelled afterwards.
     const saveAll = () => [...view.querySelectorAll(".extendlm-chat-actions button")].find((item) => item.innerText.trim() === "Save entire chat").click();
     const saveDialog = () => wait(() => q(".modal").find((m) => m.innerText.includes("Remember this folder")), 20000);
     const press = (modal, label) => [...modal.querySelectorAll("button")].find((button) => button.innerText === label).click();
     saveAll();
     let dialog = await saveDialog();
     let row = dialog.querySelector(".extendlm-chat-sync");
+    const shownButtons = () => [...row.querySelectorAll("button")].filter((button) => getComputedStyle(button).display !== "none").map((button) => button.innerText.trim());
+    const stop = { on: row.querySelector(".checkbox-container").classList.contains("is-enabled"), buttons: shownButtons() };
+    row.querySelector(".checkbox-container").click();
+    stop.text = row.querySelector(".setting-item-description").innerText.replace(synced.path, "PATH");
+    stop.buttonsOff = shownButtons();
+    press(dialog, "Cancel");
+    await wait(() => q(".modal").length === 0, 10000);
+    stop.setting = plugin.settings.chatSync;
+    stop.record = plugin.settings.chatNote?.path === synced.path;
+    const kept = await app.vault.read(file);
+    await plugin.syncChat(false);
+    stop.untouched = (await app.vault.read(file)) === kept;
+    clearNotices();
+    await app.vault.delete(file);
+    await plugin.syncChat(true);
+    const gone = { notice: (notices().find((item) => item.includes("no longer in the vault")) ?? "").replace(synced.path, "PATH"), record: plugin.settings.chatNote ?? null, remade: !!app.vault.getFileByPath(synced.path) };
+    gone.icon = !!syncIcon();
+    plugin.settings.chatSync = false;
+    saveAll();
+    dialog = await saveDialog();
+    row = dialog.querySelector(".extendlm-chat-sync");
     const off = { on: row.querySelector(".checkbox-container").classList.contains("is-enabled"), text: row.querySelector(".setting-item-description").innerText, buttons: row.querySelectorAll("button").length };
     row.querySelector(".checkbox-container").click();
     off.turnedOn = row.querySelector(".checkbox-container").classList.contains("is-enabled");
@@ -1750,6 +2263,10 @@ try {
     clearNotices();
     saveAll();
     dialog = await saveDialog();
+    // Switched on a moment ago, it is on in the next dialog; switched off there, the chat is saved without it.
+    row = dialog.querySelector(".extendlm-chat-sync");
+    off.onAgain = row.querySelector(".checkbox-container").classList.contains("is-enabled");
+    row.querySelector(".checkbox-container").click();
     const input = dialog.querySelector('input[type="text"]');
     input.value = FOLDER + "/Chats";
     input.dispatchEvent(new Event("input"));
@@ -1761,16 +2278,25 @@ try {
     await sleep(500);
     app.workspace.getLeaf(false).detach();
     await app.workspace.getLeaf(false).openFile(note("Alpha"));
-    plugin.settings.chatFolder = chatFolder;
+    off.folder = plugin.settings.chatFolder;
     await plugin.saveSettings();
     clearNotices();
-    return { other, gone, off };
+    return { other, icon, stop, gone, off };
   `);
   server.state.chats["nb-journal"] = longChat;
   assert.deepEqual(syncEnds, {
     other: { notice: "Gemini Notebook has a newer chat. The note keeps the chat it was saved from.", same: true, sidebarLast: "Long question 38?", still: true },
-    gone: { notice: "PATH is no longer in the vault, so auto sync stopped.", record: null, remade: false },
-    off: { on: false, text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync.", buttons: 0, turnedOn: true, afterCancel: false, savedLines: 1, record: null, setting: false },
+    icon: {
+      lit: true,
+      tip: "In sync now: PATH.",
+      text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. In sync now: PATH.",
+      buttons: ["Sync now", "Open note", "Close"],
+      off: { setting: false, lit: false, tip: "Auto sync is off: PATH is no longer brought up to date." },
+      onAgain: { setting: true, lit: true },
+    },
+    stop: { on: true, buttons: ["Sync now"], text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync. Auto sync is off: PATH is no longer brought up to date.", buttonsOff: [], setting: false, record: true, untouched: true },
+    gone: { notice: "PATH is no longer in the vault, so auto sync stopped.", record: null, remade: false, icon: false },
+    off: { on: false, text: "Keep this note in sync: every 15 minutes, questions and answers that are new in Gemini Notebook are added to it. Only the chat note you saved last is kept in sync.", buttons: 0, turnedOn: true, afterCancel: true, onAgain: true, savedLines: 1, record: null, setting: false, folder: FOLDER + "/Chats" },
   });
   step("chat auto sync: Sync now and the timer add new questions to the chat note saved last and to the sidebar");
 
@@ -1826,8 +2352,10 @@ try {
   `);
   const settings = settingsTab.names;
   // The language of a Studio item is chosen in the Generate dialog only.
-  assert.equal(settings.length, 13);
-  assert.ok(settings.includes("Auto sync chat"), "the settings tab has no row for chat auto sync");
+  assert.equal(settings.length, 11);
+  assert.ok(!settings.includes("Privacy"), "the settings tab still has its privacy row");
+  // Auto sync of the chat is turned on and off where the chat is saved, not here.
+  assert.ok(!settings.some((name) => /auto sync/i.test(name)), "the settings tab still has a row for chat auto sync");
   assert.ok(!settings.some((name) => /language/i.test(name)), "the settings tab still has a language row");
   assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");

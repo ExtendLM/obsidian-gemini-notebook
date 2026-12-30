@@ -40,6 +40,26 @@ export const typeCounts = <Item>(items: readonly Item[], read: (item: Item) => L
   return counts;
 };
 
+/**
+ * How many items each folder holds, its subfolders included, by path. The vault's top folder is "" and counts
+ * only what lies directly in it, since everything lies somewhere under it.
+ */
+export const folderCounts = (folders: readonly string[]): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const folder of folders) {
+    const parts = folder === "" ? [] : folder.split("/");
+    if (parts.length === 0) counts.set("", (counts.get("") ?? 0) + 1);
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const path = parts.slice(0, depth).join("/");
+      counts.set(path, (counts.get(path) ?? 0) + 1);
+    }
+  }
+  return new Map([...counts].sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true })));
+};
+
+/** Whether something in `folder` is shown when the list is narrowed to `chosen`: that folder or one below it. */
+export const isUnderFolder = (folder: string, chosen: string): boolean => (chosen === "" ? folder === "" : folder === chosen || folder.startsWith(chosen + "/"));
+
 /** The items a list shows: those of the type whose title has the searched words, in the chosen order. */
 export const listed = <Item>(items: readonly Item[], read: (item: Item) => Listed, view: ListView): Item[] => {
   const query = view.query.trim().toLowerCase();

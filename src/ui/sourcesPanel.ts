@@ -4,19 +4,14 @@
 
 import { setIcon } from "obsidian";
 
-import { t } from "../i18n";
+import { t, tCount } from "../i18n";
 import type ExtendLMPlugin from "../main";
-import { isSendable } from "../main";
-import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } from "../listView";
+import { listed, orderIn, ordersFor, typeCounts, type ListView } from "../listView";
 import type { NotebookSource } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
-import { pickVaultFile } from "./fileSuggest";
-import { keepTyping, renderSearch, renderTypeAndOrder } from "./listControls";
+import { keepTyping, renderListLoading, renderSearch, renderTypeAndOrder } from "./listControls";
 import { SourceModal } from "./sourceModal";
-import { sourceTypeKey, sourceTypeLabel } from "./sourceTypes";
-
-/** A source as a list sees it. */
-export const listedSource = (source: NotebookSource): Listed => ({ title: source.title, type: sourceTypeKey(source), date: source.createdAt });
+import { listedSource, sourceTypeLabel } from "./sourceTypes";
 
 export class SourcesPanel {
   private active = false;
@@ -30,6 +25,8 @@ export class SourcesPanel {
   private readonly view: ListView = { query: "", type: "", order: "original" };
   private searchEl: HTMLInputElement | null = null;
   private bodyEl: HTMLElement | null = null;
+  /** The sources that are being saved into the vault from their row: the save icon of each turns. */
+  private readonly saving = new Set<string>();
 
   constructor(
     private readonly el: HTMLElement,
@@ -67,7 +64,7 @@ export class SourcesPanel {
     else this.render();
   }
 
-  /** The tab's actions, shown at the end of the tab bar: the two ways to add to the notebook, spelled out. */
+  /** The tab's actions, shown at the end of the tab bar: the ways to add to the notebook, spelled out. */
   renderActions(container: HTMLElement): void {
     const labelled = (icon: string, label: string, tip: string, work: () => void): void => {
       const button = container.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": tip } });
@@ -76,18 +73,26 @@ export class SourcesPanel {
       button.addEventListener("click", work);
     };
     labelled("upload", t("sources_send_note"), t("sources_send_note_tip"), () => void this.plugin.sendActiveFile());
-    labelled("paperclip", t("sources_add_file"), t("sources_pick_file"), () => {
-      void pickVaultFile(this.plugin.app, t("sources_pick_file"), isSendable).then((file) => (file ? this.plugin.sendFiles([file], "source") : undefined));
-    });
-    for (const action of ["import", "sync"] as const) {
-      const label = t(action === "import" ? "notes_import" : "notes_sync");
-      const button = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
-      setIcon(button, action === "import" ? "download" : "arrow-left-right");
-      button.addEventListener("click", () => void this.plugin.manageNotes(action));
-    }
-    const reload = container.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("common_refresh") } });
-    setIcon(reload, "refresh-cw");
-    reload.addEventListener("click", () => void this.load(true));
+    labelled("paperclip", t("sources_add_file"), t("files_add_tip"), () => void this.plugin.addFiles());
+    labelled("folder-input", t("import_folder"), t("import_folder_tip"), () => this.plugin.showImportFolder());
+  }
+
+  /**
+   * The tab's tools, after the search field: the folders that are kept in sync once there is one, the
+   * notebook's notes (import them, sync the linked ones), and reading the list of sources again.
+   */
+  private renderTools(row: HTMLElement): void {
+    const tool = (icon: string, label: string, work: () => void, lit = false): void => {
+      const button = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+      setIcon(button, icon);
+      button.toggleClass("is-active", lit);
+      button.addEventListener("click", work);
+    };
+    const synced = this.plugin.settings.watches.length;
+    if (synced > 0) tool("folder-sync", tCount("watch_tip_on", synced), () => this.plugin.showSyncedFolders(), true);
+    tool("download", t("notes_import"), () => void this.plugin.manageNotes("import"));
+    tool("arrow-left-right", t("notes_sync"), () => void this.plugin.manageNotes("sync"));
+    tool("refresh-cw", t("common_refresh"), () => void this.load(true));
   }
 
   /**
@@ -112,8 +117,35 @@ export class SourcesPanel {
       return;
     }
     action("eye", t("source_view"), () => new SourceModal(this.plugin.app, this.plugin, source).open());
-    action("save", t("source_save"), () => void this.plugin.saveSource(source).catch((error: unknown) => this.plugin.report(error)));
+    // While the source is saved, its save icon is a turning ring and waits.
+    const save = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("source_save") } });
+    if (this.saving.has(source.id)) {
+      save.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+      save.disabled = true;
+    } else {
+      setIcon(save, "save");
+    }
+    save.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void this.saveFromRow(source);
+    });
     action("download", t("source_download"), () => void this.plugin.downloadSource(source).catch((error: unknown) => this.plugin.report(error)));
+  }
+
+  /** Saves a source into the vault as a note; its row shows that it is being saved until it is done. */
+  private async saveFromRow(source: NotebookSource): Promise<void> {
+    if (this.saving.has(source.id)) return;
+    this.saving.add(source.id);
+    this.renderRows();
+    try {
+      await this.plugin.saveSource(source);
+    } catch (error) {
+      this.plugin.report(error);
+    } finally {
+      this.saving.delete(source.id);
+      this.renderRows();
+    }
   }
 
   private canLoad(): boolean {
@@ -146,9 +178,16 @@ export class SourcesPanel {
     el.toggleClass("is-hidden", !this.active);
     if (!this.active) return;
 
+    // The search field, with the tab's tools after it: they are there whatever the list holds.
+    const controls = el.createDiv({ cls: "extendlm-list-controls" });
+    const top = controls.createDiv({ cls: "extendlm-list-search" });
+    this.searchEl = renderSearch(top, this.view, () => this.renderRows());
+    keepTyping(typedIn, this.searchEl);
+    this.searchEl.disabled = this.loading || this.problem !== null || !this.sources || this.sources.length === 0;
+    this.renderTools(top);
     const body = el.createDiv({ cls: "extendlm-pane-body" });
     if (this.loading) {
-      body.createDiv({ cls: "extendlm-muted", text: t("sources_loading") });
+      renderListLoading(body, t("sources_loading"));
       return;
     }
     if (this.problem) {
@@ -169,9 +208,6 @@ export class SourcesPanel {
     if (!types.has(view.type)) view.type = "";
     const orders = ordersFor(sources.map(listedSource));
     view.order = orderIn(this.plugin.settings.sourceOrder, orders);
-    const controls = el.createDiv({ cls: "extendlm-list-controls" });
-    this.searchEl = renderSearch(controls.createDiv({ cls: "extendlm-list-search" }), view, () => this.renderRows());
-    keepTyping(typedIn, this.searchEl);
     const row = controls.createDiv({ cls: "extendlm-list-row extendlm-list-actions" });
     renderTypeAndOrder(row, {
       view,
@@ -194,7 +230,6 @@ export class SourcesPanel {
     setIcon(several.createSpan({ cls: "extendlm-button-icon" }), "download");
     several.createSpan({ text: t("save_many_button") });
     several.addEventListener("click", () => void this.plugin.importSources({ type: view.type, order: view.order }));
-    el.insertBefore(controls, body);
     this.bodyEl = body;
     this.renderRows();
   }
@@ -219,7 +254,9 @@ export class SourcesPanel {
         box.disabled = !source.ready;
         box.addEventListener("change", () => void this.plugin.setSourceEnabled(source.id, box.checked));
       }
-      row.createSpan({ cls: "extendlm-source-title", text: source.title || t("notebook_untitled") });
+      // Hovering the title shows it in full: the row cuts a long one short.
+      const fullTitle = source.title || t("notebook_untitled");
+      row.createSpan({ cls: "extendlm-source-title", text: fullTitle, attr: { title: fullTitle } });
       if (isNote) row.createSpan({ cls: "extendlm-badge", text: t("sources_note_badge"), attr: { "aria-label": t("sources_note_hint") } });
       else if (source.failed) row.createSpan({ cls: "extendlm-badge is-failed", text: t("sources_failed"), attr: { "aria-label": t("sources_failed_hint") } });
       else if (!source.ready) row.createSpan({ cls: "extendlm-badge", text: t("sources_processing") });

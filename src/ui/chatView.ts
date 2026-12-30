@@ -10,6 +10,7 @@ import type ExtendLMPlugin from "../main";
 import { isSendable } from "../main";
 import { uniqueAccounts } from "../accounts";
 import { hasLaterTurns } from "../chatSync";
+import { showChatSync } from "./chatSyncModal";
 import { hasFullerQuotes, sameChat, shortQuote, toSavedTurn, turnMarkdown, wholeChatTurns } from "../chatTurns";
 import { CHAT_TURNS } from "../notebookSave";
 import type { Account } from "../mcp/api";
@@ -87,6 +88,8 @@ export class ChatView extends ItemView {
   private feedEl: HTMLElement | null = null;
   private chipsEl: HTMLElement | null = null;
   private chatActionsEl: HTMLElement | null = null;
+  /** What the row of chat actions was drawn for: it is drawn again when this changes. */
+  private chatActionsKey = "";
   /** Which of the two buttons for the whole conversation waits while its earlier turns are read. */
   private wholeBusy: "insert" | "save" | null = null;
   private accountEl: HTMLElement | null = null;
@@ -122,12 +125,16 @@ export class ChatView extends ItemView {
     root.addClass("extendlm-chat");
 
     // The Google account in use, at the top right: every action below works in it. The button reads the
-    // browser's accounts again, for one that was signed in or out since; the gear opens the plugin's settings.
+    // browser's accounts again, for one that was signed in or out since; the gauge shows what the account's
+    // Gemini Notebook plan allows and how much of it is used; the gear opens the plugin's settings.
     const accountRow = root.createDiv({ cls: "extendlm-account-row" });
     this.accountEl = accountRow.createSpan({ cls: "extendlm-account" });
     const reloadAccounts = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("account_refresh") } });
     setIcon(reloadAccounts, "refresh-cw");
     this.registerDomEvent(reloadAccounts, "click", () => void this.loadAccounts(true));
+    const limits = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("limits_tip") } });
+    setIcon(limits, "gauge");
+    this.registerDomEvent(limits, "click", () => this.plugin.showLimits());
     const settings = accountRow.createEl("button", { cls: "clickable-icon", attr: { "aria-label": t("settings_open") } });
     setIcon(settings, "settings");
     this.registerDomEvent(settings, "click", () => this.plugin.openSettings());
@@ -653,7 +660,8 @@ export class ChatView extends ItemView {
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(full).then(() => new Notice(t("common_copied")));
     });
-    const insert = actions.createEl("button", { text: t("chat_insert") });
+    // Where it goes, as the browser's own tooltip: it shows on hover without any setup.
+    const insert = actions.createEl("button", { text: t("chat_insert"), attr: { title: t("chat_insert_hint") } });
     insert.addEventListener("click", () => {
       const sources = this.sourceLines(turn, notebookId, this.activeNote()?.path ?? "");
       // The question goes into the note with its answer, as a callout above it.
@@ -745,12 +753,17 @@ export class ChatView extends ItemView {
     const el = this.chatActionsEl;
     if (!el) return;
     const has = this.turns.length > 0;
-    if (!again && has === el.childElementCount > 0) return;
+    // The chat note that is kept in sync has its icon here, also while the chat is empty.
+    const note = this.plugin.settings.chatNote;
+    const syncOn = this.plugin.settings.chatSync;
+    const key = [has, note?.path ?? "", syncOn].join("|");
+    if (!again && key === this.chatActionsKey) return;
+    this.chatActionsKey = key;
     el.empty();
-    el.toggleClass("is-hidden", !has);
-    if (!has) return;
+    el.toggleClass("is-hidden", !has && !note);
     const button = (which: "insert" | "save", icon: string, label: string, tip: string, work: () => void): void => {
-      const item = el.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": tip } });
+      // The words of the button say what it does; the browser's own tooltip says where the chat goes.
+      const item = el.createEl("button", { cls: "extendlm-small-button", attr: which === "insert" ? { title: tip } : { "aria-label": tip } });
       // While the earlier turns of a long conversation are read, the button that was pressed turns and both wait.
       const mark = item.createSpan({ cls: "extendlm-button-icon" });
       if (this.wholeBusy === which) mark.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
@@ -759,8 +772,22 @@ export class ChatView extends ItemView {
       item.disabled = this.wholeBusy !== null;
       item.addEventListener("click", work);
     };
-    button("insert", "file-input", t("chat_insert_all"), t("chat_insert_all_tip"), () => void this.insertChat().catch((error: unknown) => this.plugin.report(error)));
-    button("save", "save-all", t("chat_save_all"), t("command_save_chat"), () => void this.saveAsNote());
+    if (has) {
+      button("insert", "file-input", t("chat_insert_all"), t("chat_insert_all_tip"), () => void this.insertChat().catch((error: unknown) => this.plugin.report(error)));
+      button("save", "save-all", t("chat_save_all"), t("command_save_chat"), () => void this.saveAsNote());
+    }
+    if (note) {
+      // Lit while auto sync is on. Its dialog names the note and has the switch, "Sync now" and "Open note".
+      const icon = el.createEl("button", { cls: "clickable-icon extendlm-chat-sync-icon", attr: { "aria-label": t(syncOn ? "chat_sync_note" : "chat_sync_stopped", { path: note.path }) } });
+      setIcon(icon, "refresh-ccw-dot");
+      icon.toggleClass("is-active", syncOn);
+      icon.addEventListener("click", () => showChatSync(this.app, this.plugin));
+    }
+  }
+
+  /** The chat note in sync or its switch changed. */
+  syncChanged(): void {
+    this.renderChatActions(true);
   }
 
   /** An answer's sources as lines for a note: one for each citation number, with links to the files of this vault. */

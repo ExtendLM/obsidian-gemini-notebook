@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } from "../src/listView";
+import { folderCounts, isUnderFolder, listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } from "../src/listView";
 
 interface Item {
   title: string;
@@ -46,6 +46,17 @@ describe("a list's search, type and order", () => {
     expect(titles({ order: "oldest" })).toEqual(["audio summary", "Annual report 10", "Annual report 9", "Quarterly report", "Zebra map"]);
     // By title: capitals do not matter, and 9 comes before 10.
     expect(titles({ order: "title" })).toEqual(["Annual report 9", "Annual report 10", "audio summary", "Quarterly report", "Zebra map"]);
+  });
+
+  it("offers the folders of a list of files, each with what lies in it and below it", () => {
+    const counts = folderCounts(["", "Inbox", "Inbox", "Inbox/Clips", "Projects/2026/Q1", ""]);
+    expect([...counts]).toEqual([["", 2], ["Inbox", 3], ["Inbox/Clips", 1], ["Projects", 1], ["Projects/2026", 1], ["Projects/2026/Q1", 1]]);
+    expect(isUnderFolder("Inbox/Clips", "Inbox")).toBe(true);
+    expect(isUnderFolder("Inbox", "Inbox")).toBe(true);
+    expect(isUnderFolder("Inbox2", "Inbox")).toBe(false);
+    // The top folder shows only what lies directly in it.
+    expect(isUnderFolder("", "")).toBe(true);
+    expect(isUnderFolder("Inbox", "")).toBe(false);
   });
 
   it("narrows to a type and to the searched words, together", () => {

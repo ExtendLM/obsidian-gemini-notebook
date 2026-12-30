@@ -90,3 +90,57 @@ export class FolderSuggest extends AbstractInputSuggest<FolderOffer> {
     this.close();
   }
 }
+
+/** The most folders the list shows at once: typing narrows it. */
+const MAX_FOLDER_OFFERS = 300;
+
+/** The vault's folders by path, without the vault's top folder. */
+export const vaultFolders = (app: App): string[] =>
+  app.vault
+    .getAllFolders(false)
+    .map((folder) => folder.path)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+
+/**
+ * A search field that works as a select of the vault's folders: clicked, it lists all of them; typing narrows
+ * the list to the folders that have the typed text in their path. Only a folder that exists is offered. The
+ * vault is read every time the list shows, so a folder that was just made is in it.
+ */
+export class ExistingFolderSuggest extends AbstractInputSuggest<string> {
+  /** The folder the field holds as a choice: with it in the field the list is whole, as a select's is. */
+  private chosen: string;
+
+  constructor(
+    app: App,
+    private readonly input: HTMLInputElement,
+  ) {
+    super(app, input);
+    this.chosen = input.value;
+    this.limit = MAX_FOLDER_OFFERS;
+    // After a pick the field keeps the focus: a click on it shows the list again, as the first one did.
+    input.addEventListener("click", () => input.dispatchEvent(new Event("focus")));
+  }
+
+  protected getSuggestions(query: string): string[] {
+    const folders = vaultFolders(this.app);
+    const typed = query
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .toLowerCase();
+    // A choice in the field is not a search: the whole list shows.
+    if (!typed || query === this.chosen) return folders;
+    return folders.filter((path) => path.toLowerCase().includes(typed));
+  }
+
+  override renderSuggestion(folder: string, el: HTMLElement): void {
+    el.setText(folder);
+    el.toggleClass("extendlm-chosen-folder", folder === this.chosen);
+  }
+
+  override selectSuggestion(folder: string): void {
+    this.chosen = folder;
+    this.setValue(folder);
+    this.input.dispatchEvent(new Event("input"));
+    this.close();
+  }
+}

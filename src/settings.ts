@@ -1,5 +1,6 @@
 import { INCLUDE_ALL, type NotebookSaveRecords, type SaveInclude } from "./notebookSave";
 import type { StudioJob } from "./studio";
+import { readWatchedFolders, type WatchedFolder } from "./folderWatch";
 import type { SavedStudioConfig } from "./studioConfigLoader";
 import type { RecentMap, SentMap } from "./sync";
 
@@ -63,6 +64,8 @@ export interface PluginSettings {
    * are brought up to date from Gemini Notebook.
    */
   chatSync: boolean;
+  /** The folders whose new files are sent to a notebook as sources by themselves; none until the user adds one. */
+  watches: WatchedFolder[];
   /** The order the Studio tab and the Sources tab list their items in; a list falls back to one it offers. */
   studioOrder?: string;
   sourceOrder?: string;
@@ -100,6 +103,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   studioFolder: "",
   chatFolder: "",
   chatSync: false,
+  watches: [],
   sourceFolder: "",
   notebookFolder: "Gemini Notebook",
   notebookInclude: INCLUDE_ALL,
@@ -125,6 +129,7 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   chats: saved?.chats ?? {},
   chatSync: saved?.chatSync === true,
   chatNote: readSyncedChatNote(saved?.chatNote),
+  watches: readWatchedFolders(saved?.watches),
   lastNotebooks: saved?.lastNotebooks ?? {},
   notebookInclude: { ...INCLUDE_ALL, ...saved?.notebookInclude },
   notebookSaves: saved?.notebookSaves ?? {},

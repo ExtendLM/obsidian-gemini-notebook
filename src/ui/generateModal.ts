@@ -1,4 +1,4 @@
-import { Modal, Notice, Setting, type App } from "obsidian";
+import { Modal, Notice, Setting, type App, type ButtonComponent } from "obsidian";
 
 import { hasMessage, localeCode, t, tCount, type MessageKey } from "../i18n";
 import type ExtendLMPlugin from "../main";
@@ -21,14 +21,22 @@ export class GenerateModal extends Modal {
   private optionsEl: HTMLElement | null = null;
   /** The language row; its list follows the kind and the format. */
   private languageEl: HTMLElement | null = null;
+  /** How many sources the item would use: as the list of sources read last has it, null when none was read. */
+  private sourceCount: number | null;
+  /** The list of sources is being read again. */
+  private checking = false;
+  private starting = false;
+  private sourcesEl: HTMLElement | null = null;
+  private sourcesTextEl: HTMLElement | null = null;
+  private generateButton: ButtonComponent | null = null;
 
   constructor(
     app: App,
     private readonly plugin: ExtendLMPlugin,
-    private sourceCount: number,
     kind?: string,
   ) {
     super(app);
+    this.sourceCount = plugin.knownSourceCount();
     this.kinds = plugin.studioKinds();
     this.info = this.kinds.find((info) => info.kind === kind) ?? this.kinds[0];
     this.options = defaults(this.info);
@@ -39,6 +47,40 @@ export class GenerateModal extends Modal {
   override onOpen(): void {
     this.setTitle(t("generate_title"));
     this.render();
+    // The dialog does not wait for the list of sources: the line that counts them follows when it is read.
+    void this.countSources();
+  }
+
+  /** Reads the list of sources again and says how many the item would use. */
+  private async countSources(): Promise<void> {
+    this.checking = true;
+    this.showSourceCount();
+    try {
+      this.sourceCount = await this.plugin.enabledSourceCount(true);
+    } catch (error) {
+      this.plugin.report(error);
+      // Without any list of sources there is nothing to make an item from.
+      if (this.sourceCount === null) this.close();
+    } finally {
+      this.checking = false;
+      this.showSourceCount();
+    }
+  }
+
+  /** The line that counts the sources, and the button, which needs at least one. */
+  private showSourceCount(): void {
+    const line = this.sourcesEl;
+    const text = this.sourcesTextEl;
+    if (!line || !text || !line.isConnected) return;
+    line.toggleClass("is-checking", this.checking);
+    text.empty();
+    if (this.sourceCount === null) {
+      text.createSpan({ cls: "extendlm-spinner extendlm-button-spinner", attr: { "aria-hidden": "true" } });
+      text.createSpan({ text: t("generate_sources_checking") });
+    } else {
+      text.setText(this.sourceCount > 0 ? tCount("generate_sources", this.sourceCount) : t("generate_no_sources"));
+    }
+    this.generateButton?.setDisabled(this.starting || this.sourceCount === 0);
   }
 
   override onClose(): void {
@@ -153,7 +195,8 @@ export class GenerateModal extends Modal {
     const el = this.contentEl;
     el.empty();
     const sources = el.createEl("p", { cls: "extendlm-muted extendlm-generate-sources" });
-    sources.createSpan({ text: this.sourceCount > 0 ? tCount("generate_sources", this.sourceCount) : t("generate_no_sources") });
+    this.sourcesEl = sources;
+    this.sourcesTextEl = sources.createSpan();
     const choose = sources.createEl("button", { cls: "extendlm-sources-link", text: t("generate_choose_sources"), attr: { title: t("sources_select_tip") } });
     choose.addEventListener("click", () => {
       void this.plugin
@@ -194,11 +237,11 @@ export class GenerateModal extends Modal {
         text.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
         new FolderSuggest(this.app, text.inputEl);
       });
-    new Setting(el).addButton((button) =>
+    new Setting(el).addButton((button) => {
+      this.generateButton = button;
       button
         .setButtonText(t("generate_button"))
         .setCta()
-        .setDisabled(this.sourceCount === 0)
         .onClick(async () => {
           if (this.info.promptRequired && !this.prompt.trim()) {
             new Notice(t("generate_prompt_required"));
@@ -208,15 +251,19 @@ export class GenerateModal extends Modal {
             new Notice(t("generate_custom_style_required"));
             return;
           }
+          this.starting = true;
           button.setDisabled(true).setButtonText(t("generate_starting"));
           try {
             await this.plugin.generate({ info: this.info, options: { ...this.options }, prompt: this.prompt, language: this.language, folder: this.folder });
             this.close();
           } catch (error) {
             this.plugin.report(error);
-            button.setDisabled(false).setButtonText(t("generate_button"));
+            this.starting = false;
+            button.setButtonText(t("generate_button"));
+            this.showSourceCount();
           }
-        }),
-    );
+        });
+    });
+    this.showSourceCount();
   }
 }

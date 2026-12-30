@@ -21,14 +21,16 @@ leaving Obsidian.
 ## What it does
 
 Everything lives in one sidebar (the speech-bubble icon in the ribbon). At the top you choose the notebook and see
-whether your browser is connected. Below are three tabs, each using the sidebar's full height: **Sources**,
-**Chat** and **Studio**. Their actions are labelled buttons: **Send open file as source** and **Add file** on the Sources tab, one
-button per kind of item on the Studio tab, and **@ File** next to the question box.
+whether your browser is connected. Below are three tabs, each using the sidebar's full height: **Sources**, **Chat**
+and **Studio**. Their actions are labelled buttons: **Send open file as source**, **Add files** and **Import
+folder** on the Sources tab, one button per kind of item on the Studio tab, and **@ File** next to the question box.
 
 ![The sidebar next to a note, on the Chat tab: a question, its answer with citations, and the buttons to copy, insert or save it](https://raw.githubusercontent.com/ExtendLM/obsidian-gemini-notebook/main/docs/screenshots/sidebar.png)
 
 - **Send notes and files as sources.** The current note, a selection, several files, or a folder's notes. Each
-  becomes one source.
+  becomes one source. **Add files** on the Sources tab lists the files of your vault to tick, with a search by
+  title, the types of file, the folders and an order, and sends the ticked ones. A file the notebook already has is
+  marked.
   - Besides notes: PDF, EPUB, Word (`.docx`), text and CSV files, images, and audio or video recordings.
     PowerPoint files are not accepted.
   - Unchanged files are skipped. If a file has changed, the plugin lists the sources it will replace and asks
@@ -36,15 +38,29 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   - `[[links]]` and `![[embeds]]` are sent as their text, and `%% comments %%` are left out.
   - Notes longer than 100,000 characters are uploaded as Markdown files.
   - Notes that ExtendLM's own "Export to Obsidian" wrote into the vault are not sent back (you can turn this off).
+- **Import a folder.** On the Sources tab, **Import folder** sends the files of a vault folder to the notebook in
+  use as sources: notes, and the file types Gemini Notebook takes. You pick the folder from a list of your vault's
+  folders: click the field to see them all, or type to search. The dialog says how many of them the notebook does
+  not have yet and how much room it has on your plan. Notes that came out of a notebook are left out. With **Auto
+  sync** switched on (it is off at first) the folder is kept in sync: a file that is added to it later is sent by
+  itself once it is no longer being written (a note after two minutes without a change, another file after twenty
+  seconds). Each file is sent once: a file you change later is not sent again, and deleting or moving a file leaves
+  its source in the notebook. Only as many files are sent as the notebook has room for; when it is full the plugin
+  says so once and goes on when there is room. Several folders can be kept in sync, for the same notebook or for
+  different ones. Once there is one, a lit folder icon opens **Synced folders**: the list of them with what waits in
+  each, **Sync now**, and **Remove**, which stops syncing a folder while its sources stay in the notebook.
 - **Send notes as notes.** The same choices for notes, but each one lands in the notebook's notes list instead of
   its sources. A note you send again is updated in place when it has changed. A Gemini Notebook note holds up to
   100,000 characters; send longer ones as sources.
-- **Import and sync linked notes.** On the Sources tab, use the download icon to select notebook notes and
-  save them as Markdown. Use the two arrows to review changes in either direction. [How sync works](#syncing-notes).
+- **Import and sync linked notes.** On the Sources tab, next to the search field, use the download icon to select
+  notebook notes and save them as Markdown. Use the two arrows to review changes in either direction. The icon after
+  them reads the list of sources again. [How sync works](#syncing-notes).
 - **Choose the Google account.** The list at the top right of the sidebar shows the Google account in use. Switching
   it switches the sidebar: each account comes back with the notebook it had. The arrows next to the list read the
   accounts and their notebooks from your browser again, after you signed an account in or out there or made a
-  notebook in the browser. The gear next to them opens the plugin's settings.
+  notebook in the browser. The gauge next to them shows the limits and the usage of that account's Gemini Notebook
+  plan: how many sources the notebook has of how many it takes, how many notebooks, and how much of the usage
+  windows is left. The gear opens the plugin's settings.
 - **Choose or create a notebook.** The box under it shows the notebook in use: select it to pick another notebook
   of that account, or make a new one with the **+** next to it. The list of notebooks is read at most every
   five minutes; the arrows next to the box read it now, for a notebook you made or renamed in the browser. A
@@ -61,10 +77,10 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
   the same choice as a dialog, and says how many are in use.
 - **Ask a notebook.** The chat answers from the notebook's sources, with citations. Insert an answer into your note,
   with its question above it, or copy it. Inserting an answer the note already has asks first. Above the question
-  field, **Insert entire chat** puts the whole conversation into the note and **Save entire chat** saves it as a
-  note of its own. The sidebar keeps the newest 30 questions of a conversation; for a longer one the two buttons
-  read the earlier ones from Gemini Notebook first, with a spinner on the button. Gemini Notebook answers in the
-  language of your question.
+  field, **Insert entire chat into note** puts the whole conversation into the note and **Save entire chat** saves
+  it as a note of its own. The sidebar keeps the newest 30 questions of a conversation; for a longer one the two
+  buttons read the earlier ones from Gemini Notebook first, with a spinner on the button. Gemini Notebook answers in
+  the language of your question.
   - Click a citation number or its name to see the text the answer cites. Only that text is shown: no note or
     file is opened, and for a source that came from this vault the dialog says where it is. Inserting an
     answer includes Obsidian links for matching citations.
@@ -80,15 +96,18 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     callout, its answer under it, and the sources with links to your vault files where it knows them. Every
     answer also has **Save as note**, for just that question and answer. Saving asks for the folder, starting
     at the folder of the note you have open, or at "Gemini Notebook" when no note is open. A folder name
-    that does not exist yet is created. Switch on **Remember this folder** and later chats are saved there
-    without asking. You can change or clear that folder under **Folder for saved chats** in the settings.
-  - **Auto sync** is off until you turn it on: the dialog that asks where the chat goes has an **Auto sync** switch,
-    and the plugin's settings have the same one. Switched on, the entire chat you saved last is kept in sync: every
-    15 minutes the questions and answers that are new in Gemini Notebook are added to the end of that note, and what
-    you wrote into the note stays. Only that one note is kept in sync; saving the chat again moves auto sync to the
-    new note. The same run brings the chat in the sidebar up to date when the conversation went on in the browser.
-    The dialog also names the note that is in sync and has **Sync now**, as do the settings. A new chat in Gemini
-    Notebook is another conversation and is not added, and a note you delete is not made again.
+    that does not exist yet is created. Switch on **Remember this folder** and the dialog of the whole
+    conversation starts with that folder from then on, while a single question and answer is saved there without
+    asking. Switch it off, or clear **Folder for saved chats** in the settings, and the folder is forgotten.
+  - **Auto sync** is off until you turn it on: the dialog that asks where the chat goes has an **Auto sync** switch.
+    Switched on, the entire chat you saved last is kept in sync: every 15 minutes the questions and answers that are
+    new in Gemini Notebook are added to the end of that note, and what you wrote into the note stays. Only that one
+    note is kept in sync; saving the chat again moves auto sync to the new note. The same run brings the chat in the
+    sidebar up to date when the conversation went on in the browser. The dialog also names the note that is in sync
+    and has **Sync now**. The switch counts at once: switched off, auto sync stops, also when you then cancel the
+    dialog. Once a chat note is in sync, a small icon after **Save entire chat** shows it, lit while auto sync is
+    on: it opens a dialog that names the note, with the same switch, **Sync now** and **Open note**. A new chat in
+    Gemini Notebook is another conversation and is not added, and a note you delete is not made again.
 - **Generate Studio items.** Audio and video overviews, reports, quizzes, flashcards, mind maps, slide decks and
   infographics, with the options of Gemini Notebook's own dialogs: Immersive audio with its length in minutes, a
   video's visual style, a quiz's question types and images, and the review step for videos and slide decks. Gemini
@@ -98,7 +117,7 @@ button per kind of item on the Studio tab, and **@ File** next to the question b
     Choose **Save mind map as Canvas** beside a ready map to open a separate, editable board with one card
     per topic. The command palette also lists older maps stored as notebook notes. Saving again creates a
     new board and keeps your edits to previous copies.
-  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, play audio, or delete
+  - The Studio tab lists the notebook's items: save one into the vault, open the saved file, or delete
     it from the notebook. The list can be searched by title, narrowed to one type of item and sorted: newest, oldest
     or A–Z. **Save several…** opens a dialog where you tick finished items and save them all into one folder; it
     says which ones the vault already has, and has the same lists of types and orders. While an item is being saved,
@@ -182,7 +201,7 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 | Save mind map as Canvas | Opens a separate editable Canvas for a selected mind map. |
 | Restore chat from Gemini Notebook | Loads the notebook's latest conversation into the sidebar, to continue it. |
 | Save chat as a note | Writes the conversation in the sidebar into a new note. |
-| Import sources as notes | Saves the sources you select into a vault folder, each as a note with its text. |
+| Save sources as notes | Saves the sources you select into a vault folder, each as a note with its text. |
 | Save notebook to vault | Writes the notebook's sources, notes, Studio items and last chat as a folder of notes. |
 | Send selection to notebook as a source | Sends the selected text as its own source. |
 | Send selection to notebook as a note | Sends the selected text as its own note. |
@@ -205,11 +224,13 @@ Files and folders in the file explorer, and selected text in the editor, have th
   back the same way, as do notes you import or compare during sync, mind maps you convert to Canvas, the
   conversation you restore from Gemini Notebook, and a notebook's sources, notes and chat when you save the
   whole notebook.
-- **When.** Your notes, files and questions are sent only when you use a command, a menu action or the sidebar.
+- **When.** Your notes, files and questions are sent when you use a command, a menu action or the sidebar. Two
+  things run by themselves, and only after you turned them on: a folder you import with auto sync sends its new
+  files to the notebook you imported it into, and auto sync reads the conversation of the chat every 15 minutes.
   Selecting a notebook reads its latest conversation. In the background the plugin asks the server three things,
   without sending any content: which Google accounts your browser has (when the sidebar opens), whether the
-  extension is connected (once a minute while the sidebar is open), and whether Studio items you started are
-  ready (every 30 seconds while one is being made).
+  extension is connected (once a minute while the sidebar is open), and whether Studio items you started are ready
+  (every 30 seconds while one is being made).
 - **Studio options.** Gemini Notebook changes what its Studio dialogs offer from time to time. So that the
   Generate dialog can follow without a plugin update, the plugin reads the list of options from
   `https://extendlm.com/ext/obsidian-studio.json` when Obsidian starts, twice a day at most. Nothing is sent

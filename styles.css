@@ -334,11 +334,6 @@ button.extendlm-tab.is-active {
   flex: none;
 }
 
-.extendlm-player {
-  width: 100%;
-  height: 32px;
-}
-
 .extendlm-prompt-input,
 .extendlm-generate-prompt {
   width: 100%;
@@ -837,4 +832,87 @@ button.extendlm-sources-link:hover {
 /* "Sync now" while the chat is brought up to date: a turning ring before the words. */
 .extendlm-button-spinner {
   margin-inline-end: var(--size-2-2);
+}
+
+/* In the limits dialog: the value of a row, such as "47 of 300". */
+.extendlm-limit-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* In the dialog of the watched folder: what the folder holds that is not sent yet. */
+.extendlm-watch-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+  margin: var(--size-4-2) 0;
+}
+
+/* The icons at the end of the tab bar stand a little closer, so that they stay on one line in a narrow sidebar. */
+.extendlm-tabs-actions .clickable-icon {
+  padding-inline: var(--size-2-1);
+}
+
+/* In the dialog of the watched folders: the list of them stands apart from the folder that is added. */
+.extendlm-watch-list {
+  margin-bottom: var(--size-4-4);
+}
+
+/* The tools of the Sources tab stand after its search field, close together. */
+.extendlm-list-search .clickable-icon {
+  flex: none;
+  padding-inline: var(--size-2-1);
+}
+
+/* A list that is being read: the ring and its line stand in the middle, like the chat that is being loaded. */
+.extendlm-list-loading {
+  justify-content: center;
+  padding: var(--size-4-2);
+}
+
+/* A dialog that lists things to tick: the list scrolls by itself, so the filters above it and the buttons below
+   it stay where they are however long the list is. */
+.modal.extendlm-list-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.modal.extendlm-list-modal .modal-content > * {
+  flex: none;
+}
+
+.modal.extendlm-list-modal .modal-content > .extendlm-note-list {
+  flex: 1 1 auto;
+  min-height: 6em;
+  max-height: none;
+  overflow-y: auto;
+}
+
+/* A ring in place of an icon, in a row's button that is at work: it takes the room the icon had. */
+.clickable-icon > .extendlm-spinner {
+  display: block;
+  box-sizing: border-box;
+  width: var(--icon-size, 16px);
+  height: var(--icon-size, 16px);
+}
+
+/* The icon of the chat note that is kept in sync, at the end of the row: lit while auto sync is on. */
+.extendlm-chat-actions .extendlm-chat-sync-icon {
+  margin-inline-start: auto;
+}
+
+.extendlm-chat-actions .extendlm-chat-sync-icon.is-active {
+  color: var(--interactive-accent);
+}
+
+/* "Import folder": the search field that lists the vault's folders, with the chosen one marked in the list. */
+.extendlm-import-folder-modal .search-input-container {
+  width: 18em;
+  max-width: 100%;
+}
+
+.suggestion-item.extendlm-chosen-folder {
+  font-weight: var(--font-semibold);
 }

@@ -1,10 +1,16 @@
 import { Modal, Notice, Setting, type App } from "obsidian";
 
 import { t } from "../i18n";
+import { listed, orderIn, ordersFor, typeCounts, type ListView } from "../listView";
 import type { NotebookSource } from "../mcp/api";
 import { isSelectable } from "../sourceSelection";
+import { renderTypeAndOrder } from "./listControls";
+import { listedSource, sourceTypeLabel } from "./sourceTypes";
 
-/** Chooses which of the notebook's sources questions and Studio items use. */
+/**
+ * Chooses which of the notebook's sources questions and Studio items use. The list can be filtered by title,
+ * narrowed to one type of source and sorted, like the list of the Sources tab.
+ */
 class SourceSelectModal extends Modal {
   private readonly selected: Set<string>;
 
@@ -13,6 +19,8 @@ class SourceSelectModal extends Modal {
     private readonly notebook: string,
     private readonly sources: readonly NotebookSource[],
     isOn: (id: string) => boolean,
+    /** The order the Sources tab is in; the dialog starts with it when it offers it. */
+    private readonly order: string | undefined,
     private readonly finish: (chosen: Set<string> | null) => void,
   ) {
     super(app);
@@ -21,7 +29,7 @@ class SourceSelectModal extends Modal {
 
   override onOpen(): void {
     this.setTitle(t("sources_select_title"));
-    this.modalEl.addClass("extendlm-source-select");
+    this.modalEl.addClass("extendlm-source-select", "extendlm-list-modal");
     const el = this.contentEl;
     el.createEl("p", { text: t("sources_select_desc", { notebook: this.notebook }) });
     if (this.sources.length === 0) {
@@ -30,16 +38,17 @@ class SourceSelectModal extends Modal {
     }
     const usable = this.sources.filter(isSelectable);
     const filter = el.createEl("input", { type: "search", cls: "extendlm-prompt-input", placeholder: t("notes_filter") });
+    const types = typeCounts(this.sources, listedSource);
+    const orders = ordersFor(this.sources.map(listedSource));
+    const view: ListView = { query: "", type: "", order: orderIn(this.order, orders) };
+    const viewRow = el.createDiv({ cls: "extendlm-list-row extendlm-import-view" });
     const controls = new Setting(el);
     const list = el.createDiv({ cls: "extendlm-note-list" });
     const footer = new Setting(el);
     const update = (): void => {
       footer.setName(t("sources_select_count", { on: this.selected.size, count: usable.length }));
     };
-    const visible = (): NotebookSource[] => {
-      const needle = filter.value.trim().toLowerCase();
-      return this.sources.filter((source) => (source.title || t("notebook_untitled")).toLowerCase().includes(needle));
-    };
+    const visible = (): NotebookSource[] => listed(this.sources, listedSource, { ...view, query: filter.value });
     const render = (): void => {
       list.empty();
       for (const source of visible()) {
@@ -73,6 +82,7 @@ class SourceSelectModal extends Modal {
         }),
       );
     filter.addEventListener("input", render);
+    renderTypeAndOrder(viewRow, { view, total: this.sources.length, types, typeLabel: sourceTypeLabel, typeTip: t("sources_filter_tip"), orders, changed: render });
     render();
     footer
       .addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()))
@@ -96,5 +106,5 @@ class SourceSelectModal extends Modal {
 }
 
 /** The ids that were ticked, or null when the dialog was closed without saving. */
-export const pickSources = (app: App, notebook: string, sources: readonly NotebookSource[], isOn: (id: string) => boolean): Promise<Set<string> | null> =>
-  new Promise((resolve) => new SourceSelectModal(app, notebook, sources, isOn, resolve).open());
+export const pickSources = (app: App, notebook: string, sources: readonly NotebookSource[], isOn: (id: string) => boolean, order?: string): Promise<Set<string> | null> =>
+  new Promise((resolve) => new SourceSelectModal(app, notebook, sources, isOn, order, resolve).open());

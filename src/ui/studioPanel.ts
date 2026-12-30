@@ -10,7 +10,7 @@ import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListView } fr
 import type { Artifact } from "../mcp/api";
 import { describeError, errorHelp } from "../messages";
 import { STUDIO_KINDS, studioKindInfo } from "../studioKinds";
-import { keepTyping, renderSearch, renderTypeAndOrder } from "./listControls";
+import { keepTyping, renderListLoading, renderSearch, renderTypeAndOrder } from "./listControls";
 import { renderSourcesLink } from "./sourcesLink";
 
 const KIND_LABELS = new Set(["audio", "video", "report", "quiz", "flashcards", "mind_map", "slide_deck", "infographic", "data_table", "comic"]);
@@ -37,8 +37,6 @@ export class StudioPanel {
   private searchEl: HTMLInputElement | null = null;
   private bodyEl: HTMLElement | null = null;
   private sourcesLinkEl: HTMLElement | null = null;
-  /** The item whose audio player is shown, with the saved file's address. */
-  private playing: { id: string; url: string } | null = null;
 
   constructor(
     private readonly el: HTMLElement,
@@ -67,7 +65,6 @@ export class StudioPanel {
       this.notebookId = id;
       this.artifacts = null;
       this.problem = null;
-      this.playing = null;
       this.view.query = "";
       this.view.type = "";
       reload = true;
@@ -167,7 +164,7 @@ export class StudioPanel {
 
     const body = el.createDiv({ cls: "extendlm-pane-body" });
     if (this.loading) {
-      body.createDiv({ cls: "extendlm-muted", text: t("studio_loading") });
+      renderListLoading(body, t("studio_loading"));
       return;
     }
     if (this.problem) {
@@ -233,54 +230,53 @@ export class StudioPanel {
 
   private renderItem(body: HTMLElement, artifact: Artifact): void {
     // While an item is exported and written into the vault, by a click here or by itself once it is ready,
-    // its row shows a spinner and its buttons wait.
+    // its save icon turns into a ring, its line says so, and its buttons wait.
     const saving = this.plugin.tracker.isSaving(artifact.id);
     const row = body.createDiv({ cls: "extendlm-artifact is-" + artifact.lifecycle });
     row.toggleClass("is-saving", saving);
-    const icon = row.createSpan({ cls: "extendlm-artifact-icon" });
-    if (saving) icon.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
-    else setIcon(icon, studioKindInfo(artifact.kind)?.icon ?? "sparkles");
+    setIcon(row.createSpan({ cls: "extendlm-artifact-icon" }), studioKindInfo(artifact.kind)?.icon ?? "sparkles");
     const text = row.createDiv({ cls: "extendlm-artifact-text" });
-    text.createDiv({ cls: "extendlm-artifact-title", text: artifact.title || kindLabel(artifact.kind) });
+    // Hovering the title shows it in full: the row cuts a long one short.
+    const fullTitle = artifact.title || kindLabel(artifact.kind);
+    text.createDiv({ cls: "extendlm-artifact-title", text: fullTitle, attr: { title: fullTitle } });
     text.createDiv({ cls: "extendlm-muted", text: kindLabel(artifact.kind) + " · " + (saving ? t("studio_saving_row") : t(("studio_lifecycle_" + artifact.lifecycle) as MessageKey)) });
 
     const actions = row.createDiv({ cls: "extendlm-artifact-actions" });
-    const button = (icon: string, label: string, work: () => Promise<void>): void => {
+    const button = (icon: string, label: string, work: () => Promise<void>, turning = false): void => {
       const el = actions.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
-      setIcon(el, icon);
+      if (turning) el.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+      else setIcon(el, icon);
       el.disabled = saving || this.busy.has(artifact.id);
       el.addEventListener("click", () => void this.run(artifact, work));
     };
     if (artifact.lifecycle === "ready") {
       const file = this.savedFile(artifact);
       if (artifact.kind === "mind_map") button("layout-dashboard", t("canvas_save"), () => this.plugin.saveCanvas(artifact));
-      if (artifact.kind === "audio") {
-        button("play", t("studio_play"), async () => {
-          const saved = await this.saved(artifact);
-          if (saved) this.playing = { id: artifact.id, url: this.plugin.app.vault.getResourcePath(saved) };
-        });
-      }
       if (file) {
         button("file-symlink", t("studio_open"), () => this.plugin.showFile(file));
-        button("download", t("studio_save_copy"), async () => {
-          await this.plugin.saveArtifact(artifact, true);
-        });
+        button(
+          "download",
+          t("studio_save_copy"),
+          async () => {
+            await this.plugin.saveArtifact(artifact, true);
+          },
+          saving,
+        );
       } else {
-        button("download", t("studio_save"), async () => {
-          const saved = await this.saved(artifact);
-          if (saved) new Notice(t("studio_saved", { title: artifact.title, path: saved.path }));
-        });
+        button(
+          "download",
+          t("studio_save"),
+          async () => {
+            const saved = await this.saved(artifact);
+            if (saved) new Notice(t("studio_saved", { title: artifact.title, path: saved.path }));
+          },
+          saving,
+        );
       }
     }
     button("trash-2", t("common_delete"), async () => {
       if (!(await this.plugin.deleteArtifact(artifact))) return;
-      if (this.playing?.id === artifact.id) this.playing = null;
       this.artifacts = (this.artifacts ?? []).filter((candidate) => candidate.id !== artifact.id);
     });
-
-    if (this.playing?.id === artifact.id) {
-      const player = body.createEl("audio", { cls: "extendlm-player", attr: { controls: "true", src: this.playing.url } });
-      void player.play().catch(() => undefined);
-    }
   }
 }

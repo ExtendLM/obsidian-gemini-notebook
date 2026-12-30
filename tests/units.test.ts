@@ -8,7 +8,7 @@ import fr from "../src/locales/fr";
 import zh from "../src/locales/zh";
 import { chatMarkdown, hasFullerQuotes, questionCallout, sameChat, shortQuote, toSavedTurn, turnMarkdown, wholeChatTurns } from "../src/chatTurns";
 import { itemDocument } from "../src/notebookSave";
-import { folderSetting, rememberedFolder } from "../src/savedFolder";
+import { folderSetting, rememberedAfter, rememberedFolder } from "../src/savedFolder";
 import { usableSourceIds, type NotebookSource } from "../src/mcp/api";
 import { isAllowedServerUrl } from "../src/mcp/http";
 import { codeChallenge, randomToken } from "../src/mcp/pkce";
@@ -100,6 +100,11 @@ describe("chat turns", () => {
     expect(folderSetting(" / ", true)).toBe("/");
     expect(folderSetting("/Notes/", true)).toBe("Notes");
     expect(rememberedFolder(folderSetting("", false))).toBe("");
+    // After a dialog whose switch showed what was remembered: on keeps the folder as it is now, off forgets it.
+    expect(rememberedAfter("Notes/Chats/", true)).toBe("Notes/Chats");
+    expect(rememberedAfter("", true)).toBe("/");
+    expect(rememberedAfter("Notes/Chats", false)).toBe("");
+    expect(rememberedFolder(rememberedAfter("Notes", false))).toBeNull();
   });
 
   it("writes a source or a note as a vault note with its properties", () => {

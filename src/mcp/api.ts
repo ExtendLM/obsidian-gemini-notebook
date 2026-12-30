@@ -107,6 +107,31 @@ export interface Artifact {
   createdAt?: number;
 }
 
+/** What the account's Gemini Notebook plan allows. A value the server does not give stays undefined. */
+export interface NotebookLimits {
+  planName?: string;
+  tier?: string;
+  /** Sources in one notebook. */
+  sourceLimit?: number;
+  /** Notebooks in the account. */
+  notebookLimit?: number;
+}
+
+export interface UsageWindow {
+  kind: "five_hour" | "weekly";
+  remainingPercent: number;
+  /** When the window starts anew, in milliseconds. */
+  resetsAt?: number;
+}
+
+/** The account's usage meter: how much of each window is left, and what there is not enough left for now. */
+export interface NotebookUsage {
+  status: "metered" | "not_metered" | "unavailable";
+  windows: UsageWindow[];
+  /** The metered actions without enough quota now, named as the server names them: audio_overview, chat… */
+  exhausted: string[];
+}
+
 export interface GenerateRequest {
   /** The generating tool, such as generate_report. */
   tool: string;
@@ -209,6 +234,30 @@ export class ExtendLMApi {
       }
     }
     return accounts;
+  }
+
+  /** The plan of the account and what it allows: how many sources a notebook takes, how many notebooks. */
+  async limits(account: Pick<Account, "extensionConnection" | "authUserId">): Promise<NotebookLimits> {
+    const result = await this.client.callTool("get_notebooklm_capabilities", { extension_connection: account.extensionConnection, auth_user_id: account.authUserId });
+    const found = isRecord(result.capabilities) ? result.capabilities : {};
+    const count = (value: unknown): number | undefined => (typeof value === "number" && value > 0 ? Math.floor(value) : undefined);
+    return { planName: text(found.plan_name) || undefined, tier: text(found.tier) || undefined, sourceLimit: count(found.source_limit), notebookLimit: count(found.notebook_limit) };
+  }
+
+  /** The account's usage meter, as Gemini Notebook reads it now. */
+  async usage(account: Pick<Account, "extensionConnection" | "authUserId">): Promise<NotebookUsage> {
+    const result = await this.client.callTool("get_gemini_notebook_usage", { extension_connection: account.extensionConnection, auth_user_id: account.authUserId });
+    const windows: UsageWindow[] = [];
+    for (const item of Array.isArray(result.windows) ? result.windows : []) {
+      if (!isRecord(item) || (item.kind !== "five_hour" && item.kind !== "weekly") || typeof item.remaining_percent !== "number") continue;
+      windows.push({ kind: item.kind, remainingPercent: item.remaining_percent, resetsAt: typeof item.resets_at_unix_ms === "number" ? item.resets_at_unix_ms : undefined });
+    }
+    const exhausted: string[] = [];
+    for (const item of Array.isArray(result.actions) ? result.actions : []) {
+      if (isRecord(item) && item.has_sufficient_quota === false && text(item.action)) exhausted.push(text(item.action));
+    }
+    const status = result.status === "metered" || result.status === "not_metered" ? result.status : "unavailable";
+    return { status, windows, exhausted };
   }
 
   async notebooks(account: Pick<Account, "extensionConnection" | "authUserId">): Promise<Notebook[]> {

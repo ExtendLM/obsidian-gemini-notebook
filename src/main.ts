@@ -9,7 +9,7 @@ import { CHAT_VIEW_TYPE, CLIENT_NAME, MCP_SERVER_URL, SCOPES } from "./config";
 import { setLocale, t, tCount, type MessageKey } from "./i18n";
 import { LinkedNotes } from "./linkedNotes";
 import { describeError, explainCode, explainError, isConnectionProblem } from "./messages";
-import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type ChatTurn, type Notebook, type NotebookChat, type NotebookSource, type NotebookTarget, type SourceText } from "./mcp/api";
+import { ExtendLMApi, NOTE_MAX_CHARS, UPLOAD_EXTENSIONS, usableSourceIds, type Account, type Answer, type Artifact, type ChatTurn, type Notebook, type NotebookChat, type NotebookLimits, type NotebookSource, type NotebookTarget, type NotebookUsage, type SourceText } from "./mcp/api";
 import { McpClient } from "./mcp/client";
 import { isMcpError, McpError } from "./mcp/errors";
 import { isAllowedServerUrl } from "./mcp/http";
@@ -18,9 +18,10 @@ import { Session } from "./mcp/session";
 import { isExportedByExtendLM, noteToSourceText } from "./noteText";
 import { obsidianHttp } from "./obsidian/http";
 import { addedText, CHAT_SYNC_MS, turnsToAdd } from "./chatSync";
+import { fitting, inFolder, sameWatch, WATCH_CHECK_MS, WATCH_SETTLE_MS, watchPlan, type WatchedFolder, type WatchFile, type WatchPlan } from "./folderWatch";
 import { chatMarkdown, chatTurnMarkdown, toSavedTurn } from "./chatTurns";
 import { CHAT_TURNS, itemDocument, saveNotebook, type SaveVault } from "./notebookSave";
-import { folderSetting, rememberedFolder } from "./savedFolder";
+import { folderSetting, rememberedAfter, rememberedFolder } from "./savedFolder";
 import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn, type SyncedChatNote } from "./settings";
@@ -34,6 +35,7 @@ import { renderChatSyncRow } from "./ui/chatSyncRow";
 import { ChatView, type RefreshScope } from "./ui/chatView";
 import { confirm, showMessage } from "./ui/confirmModal";
 import { GenerateModal } from "./ui/generateModal";
+import { showLimitsDialog } from "./ui/limitsModal";
 import { pickSources } from "./ui/sourceSelectModal";
 import { chooseImports, chooseSync } from "./ui/notesModal";
 import { pickVaultFile } from "./ui/fileSuggest";
@@ -42,11 +44,28 @@ import { chooseNotebookSave } from "./ui/notebookSaveModal";
 import { accountLabel, NEW_NOTEBOOK, pickMindMap, pickNotebook } from "./ui/pickers";
 import { SettingsTab } from "./ui/settingsTab";
 import { SignInModal } from "./ui/signInModal";
-import { sourceTypeKey, sourceTypeLabel } from "./ui/sourceTypes";
+import { fileTypeKey, fileTypeLabel, sourceTypeKey, sourceTypeLabel } from "./ui/sourceTypes";
 import { kindKey, kindLabel } from "./ui/studioPanel";
 import { promptText } from "./ui/textPrompt";
+import { showImportFolderDialog, showSyncedFoldersDialog } from "./ui/watchFolderModal";
 
 const ACCOUNTS_CACHE_MS = 60_000;
+/** What a plan allows changes rarely: it is read at most this often. */
+const LIMITS_CACHE_MS = 10 * 60_000;
+/** After a run of the watched folder that the browser was away for, the next one waits this long. */
+const WATCH_RETRY_MS = 5 * 60_000;
+
+/** What the limits dialog shows: the plan, how full the notebook and the account are, and the usage meter. */
+export interface LimitsReading {
+  /** The notebook in use, when there is one. */
+  notebook?: string;
+  sources?: number;
+  /** How many notebooks the account has, when their list was read. */
+  notebooks?: number;
+  limits: NotebookLimits;
+  /** Null when Gemini Notebook gave no reading. */
+  usage: NotebookUsage | null;
+}
 const SOURCES_CACHE_MS = 120_000;
 /** An account's list of notebooks is read at most this often: opening the selector again shows what was read. */
 const NOTEBOOKS_CACHE_MS = 5 * 60_000;
@@ -114,6 +133,16 @@ export default class ExtendLMPlugin extends Plugin {
   private notesBusy = false;
   private studioSaveBusy = false;
   private chatSyncing: Promise<void> | null = null;
+  /** Account number → what its plan allows, as last read. */
+  private limitsCache = new Map<string, { at: number; limits: NotebookLimits }>();
+  /** Something happened in a watched folder since the folders were last looked at. */
+  private watchDirty = true;
+  /** New files that were empty or still being written when the watched folders were last looked at. */
+  private watchWaiting = 0;
+  private watchRetryAt = 0;
+  private watchRun: Promise<void> | null = null;
+  /** How long a new file stays unchanged before it is sent. */
+  watchSettle: { note: number; file: number } = WATCH_SETTLE_MS;
   /** The Studio items that are being saved together: their summary replaces a line for each. */
   private readonly savingMany = new Set<string>();
   /** A whole-notebook save that is running; aborting it stops the save. */
@@ -164,7 +193,16 @@ export default class ExtendLMPlugin extends Plugin {
         const chatNote = this.settings.chatNote;
         if (chatNote?.path === oldPath) {
           chatNote.path = file.path;
+          this.chatSyncChanged();
           changed = true;
+        }
+        // A watched folder is still that folder after it, or a folder above it, was moved or renamed.
+        for (const watch of this.settings.watches) {
+          if (file instanceof TFolder && (watch.folder === oldPath || watch.folder.startsWith(oldPath + "/"))) {
+            watch.folder = file.path + watch.folder.slice(oldPath.length);
+            changed = true;
+          }
+          if (inFolder(file.path, watch.folder)) this.watchDirty = true;
         }
         if (changed) void this.saveSettings();
       }),
@@ -178,9 +216,22 @@ export default class ExtendLMPlugin extends Plugin {
     this.registerInterval(window.setInterval(() => void this.checkStudio(true), STUDIO_POLL_MS));
     // The chat follows Gemini Notebook: the sidebar's conversation and the chat note that was saved last.
     this.registerInterval(window.setInterval(() => void this.syncChat(), CHAT_SYNC_MS));
+    // The watched folders are looked at when something happened in one, or while a new file is still being written.
+    this.registerInterval(
+      window.setInterval(() => {
+        if (this.settings.watches.length > 0 && (this.watchDirty || this.watchWaiting > 0) && Date.now() >= this.watchRetryAt) void this.syncWatchedFolders();
+      }, WATCH_CHECK_MS),
+    );
     this.app.workspace.onLayoutReady(() => {
       void this.checkStudio(true);
       this.refreshStudioConfig();
+      // What is added to a watched folder is looked at soon. Registered once Obsidian has listed the vault:
+      // while it starts, every file counts as created.
+      const touched = (file: TAbstractFile): void => {
+        if (this.settings.watches.some((watch) => inFolder(file.path, watch.folder))) this.watchDirty = true;
+      };
+      this.registerEvent(this.app.vault.on("create", touched));
+      this.registerEvent(this.app.vault.on("modify", touched));
     });
   }
 
@@ -237,6 +288,13 @@ export default class ExtendLMPlugin extends Plugin {
   refreshViews(scope?: RefreshScope): void {
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
       if (leaf.view instanceof ChatView) leaf.view.refresh(scope);
+    }
+  }
+
+  /** The chat note in sync or its switch changed: the sidebar's sync icon follows. */
+  chatSyncChanged(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
+      if (leaf.view instanceof ChatView) leaf.view.syncChanged();
     }
   }
 
@@ -597,7 +655,13 @@ export default class ExtendLMPlugin extends Plugin {
     const notebook = await this.currentNotebook();
     const sources = await this.sources();
     const off = this.settings.disabledSources[notebook.id] ?? [];
-    const chosen = await pickSources(this.app, notebookLabel(notebook, t("notebook_untitled")), sources.filter((source) => source.kind === "source"), (id) => !off.includes(id));
+    const chosen = await pickSources(
+      this.app,
+      notebookLabel(notebook, t("notebook_untitled")),
+      sources.filter((source) => source.kind === "source"),
+      (id) => !off.includes(id),
+      this.settings.sourceOrder,
+    );
     if (!chosen) return false;
     // The dialog was about this notebook, whatever is chosen in the sidebar by now.
     const next = offAfterChoice(sources, this.settings.disabledSources[notebook.id] ?? [], chosen);
@@ -609,9 +673,17 @@ export default class ExtendLMPlugin extends Plugin {
     return true;
   }
 
-  /** How many sources a question or a Studio item would use now. */
-  async enabledSourceCount(): Promise<number> {
-    return (await this.enabledSourceIds(false)).length;
+  /** How many sources a question or a Studio item would use now; `fresh` reads the list of sources again. */
+  async enabledSourceCount(fresh = false): Promise<number> {
+    return (await this.enabledSourceIds(fresh)).length;
+  }
+
+  /** The same from the list of sources that was read last, however long ago; null when none was read. */
+  knownSourceCount(): number | null {
+    const notebook = this.settings.notebook;
+    const cached = this.sourcesCache;
+    if (!notebook || !cached || cached.notebookId !== notebook.id) return null;
+    return usableSourceIds(cached.sources, (id) => this.isSourceEnabled(id)).length;
   }
 
   /** The links that name the choice follow it; nothing is read again. */
@@ -717,7 +789,62 @@ export default class ExtendLMPlugin extends Plugin {
     if (file) await this.sendFiles([file], "source");
   }
 
-  async sendFiles(files: TFile[], kind: SendKind = "source"): Promise<void> {
+  /**
+   * "Add files": the user ticks files of the vault in a dialog, and they are sent to the notebook in use as
+   * sources. The dialog is the question, so sending several asks nothing more unless a source is replaced.
+   */
+  async addFiles(): Promise<void> {
+    try {
+      const notebook = await this.currentNotebook();
+      const name = notebookLabel(notebook, t("notebook_untitled"));
+      // What ExtendLM's export wrote into the vault is not sent back, so it is not offered either.
+      const files = this.app.vault
+        .getFiles()
+        .filter((file) => isSendable(file) && !(this.settings.skipExported && isNote(file) && isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter)));
+      if (files.length === 0) {
+        new Notice(t("files_add_none"));
+        return;
+      }
+      // A file the notebook has already says so: it was sent from here, and its source is still there. When
+      // the notebook cannot be read right now, what was sent from here is what is known.
+      const sent = this.settings.sent[notebook.id] ?? {};
+      const live = await this.sources()
+        .then((sources) => new Set(sources.map((source) => source.id)))
+        .catch(() => null);
+      const inNotebook = (path: string): boolean => {
+        const record = sent[path];
+        if (!record) return false;
+        return live === null || live.has(record.id) || (record.parts ?? []).some((id) => live.has(id));
+      };
+      const items = files.map((file) => {
+        const type = fileTypeKey(file.extension);
+        const folder = file.parent && !file.parent.isRoot() ? file.parent.path : "";
+        const detail = fileTypeLabel(type) + (inNotebook(file.path) ? " · " + t("files_in_notebook") : "");
+        return { id: file.path, title: file.extension === "md" ? file.path.slice(0, -3) : file.path, detail, type, date: file.stat.mtime, folder };
+      });
+      const choice = await chooseImports(this.app, name, items, "", {
+        title: t("sources_add_file"),
+        desc: t("files_add_desc", { notebook: name }),
+        choose: t("files_add_choose"),
+        selected: (count) => t("files_add_selected", { count }),
+        button: t("files_add_button"),
+        typeLabel: fileTypeLabel,
+        typeTip: t("files_filter_tip"),
+        noFolder: true,
+      });
+      if (!choice) return;
+      const chosen = choice.ids.flatMap((path) => {
+        const file = this.app.vault.getFileByPath(path);
+        return file ? [file] : [];
+      });
+      await this.sendFiles(chosen, "source", true);
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /** `picked`: the user chose exactly these files in a dialog, so sending several is not asked about again. */
+  async sendFiles(files: TFile[], kind: SendKind = "source", picked = false): Promise<void> {
     const sendable = files.filter((file) => (kind === "note" ? isNote(file) : isSendable(file)));
     const wanted = this.settings.skipExported ? sendable.filter((file) => !isNote(file) || !isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter)) : sendable;
     const skipped = sendable.length - wanted.length;
@@ -729,7 +856,7 @@ export default class ExtendLMPlugin extends Plugin {
       const notebook = await this.currentNotebook();
       const name = notebookLabel(notebook, t("notebook_untitled"));
       const items = wanted.map((file) => this.itemFor(file));
-      const report = await this.sendWithProgress(notebook, items, kind);
+      const report = await this.sendWithProgress(notebook, items, kind, picked);
       this.showSendResult(report, name, items, skipped, kind);
     } catch (error) {
       this.report(error);
@@ -738,12 +865,12 @@ export default class ExtendLMPlugin extends Plugin {
 
   /** Combine the batch question and the replacement warning. A retry after sign-in can reuse the
    * answer only for the same sources. Chat normally sends its attachments without a batch question. */
-  private sendConfirmation(notebook: SavedNotebook, count: number, kind: SendKind | "chat") {
+  private sendConfirmation(notebook: SavedNotebook, count: number, kind: SendKind | "chat", picked = false) {
     const name = notebookLabel(notebook, t("notebook_untitled"));
     let approved: ReadonlyMap<string, string> | undefined;
     return async (replacements: ReadonlyMap<string, string>): Promise<boolean> => {
       if (approved && [...replacements.keys()].every((id) => approved?.has(id))) return true;
-      if (kind === "chat" && !replacements.size) return true;
+      if ((kind === "chat" || picked) && !replacements.size) return true;
       const replacing = replacements.size > 0;
       const accepted = await confirm(this.app, {
         title: replacing ? tCount("send_replace_title", replacements.size, { notebook: name }) : t("send_confirm_title"),
@@ -758,9 +885,9 @@ export default class ExtendLMPlugin extends Plugin {
     };
   }
 
-  private async sendWithProgress(notebook: SavedNotebook, items: NoteItem[], kind: SendKind): Promise<SendReport> {
+  private async sendWithProgress(notebook: SavedNotebook, items: NoteItem[], kind: SendKind, picked = false): Promise<SendReport> {
     const abort = new AbortController();
-    const confirmSend = this.sendConfirmation(notebook, items.length, kind);
+    const confirmSend = this.sendConfirmation(notebook, items.length, kind, picked);
     const progress: { notice?: Notice; label?: HTMLElement } = {};
     try {
       return await this.withAccess(async () => {
@@ -926,39 +1053,34 @@ export default class ExtendLMPlugin extends Plugin {
 
   /**
    * Writes a conversation, or the one question and answer that `name` names the note after, into a new note,
-   * opens it in a new tab and returns its path. The folder is the one remembered for saved chats, else the
-   * user is asked; null when they back out.
+   * opens it in a new tab and returns its path. The entire chat always asks where it goes, starting with the
+   * folder remembered for saved chats; one question and answer goes to that folder without a question, and
+   * asks when none is remembered. Null when the user backs out.
    */
   async saveChat(turns: readonly SavedTurn[], name?: string, conversationId?: string): Promise<string | null> {
     const notebook = await this.currentNotebook();
     // The entire chat of a conversation that Gemini Notebook knows can be kept in sync; one answer cannot.
     const entire = name === undefined && conversationId !== undefined;
-    // Auto sync as the dialog's switch leaves it; it starts as it is set, which is off until it was turned on.
-    let sync = this.settings.chatSync;
-    let folder = rememberedFolder(this.settings.chatFolder);
-    if (folder === null) {
+    const remembered = rememberedFolder(this.settings.chatFolder);
+    let folder = remembered;
+    // The entire chat always asks: its dialog is also where auto sync is turned on and off, and it starts with
+    // the remembered folder. One question and its answer go to a remembered folder without a question.
+    if (name === undefined || folder === null) {
       const choice = await chooseFolder(this.app, {
         title: t(name === undefined ? "command_save_chat" : "chat_save_turn_tip"),
-        folder: this.openFolder(),
+        folder: remembered ?? this.openFolder(),
         folderDesc: t("chat_save_folder_desc"),
         rememberDesc: t("chat_save_remember_desc"),
-        // Where the note goes, and next to it whether it is kept in sync afterwards.
-        more: entire
-          ? (container) =>
-              renderChatSyncRow(container, this, sync, (on) => {
-                sync = on;
-              })
-          : undefined,
+        remembered: remembered !== null,
+        // Where the note goes, and next to it whether it is kept in sync afterwards: that switch counts at once.
+        more: entire ? (container) => renderChatSyncRow(container, this, { saving: true }) : undefined,
       });
       if (!choice) return null;
       folder = choice.folder;
-      // The switch counts once the chat is saved; backing out of the dialog changes nothing.
-      if (entire && sync !== this.settings.chatSync) {
-        this.settings.chatSync = sync;
-        await this.saveSettings();
-      }
-      if (choice.remember) {
-        this.settings.chatFolder = folderSetting(folder, false);
+      // The folder is remembered as the switch was left: switched off, a remembered one is forgotten.
+      const setting = rememberedAfter(folder, choice.remember);
+      if (setting !== this.settings.chatFolder) {
+        this.settings.chatFolder = setting;
         await this.saveSettings();
       }
     }
@@ -972,6 +1094,7 @@ export default class ExtendLMPlugin extends Plugin {
     if (entire && conversationId !== undefined && this.settings.chatSync) {
       this.settings.chatNote = { path: created.path, notebookId: notebook.id, authUserId: notebook.authUserId, conversationId, turns: turns.length };
       await this.saveSettings();
+      this.chatSyncChanged();
     }
     const file = this.app.vault.getFileByPath(created.path);
     if (file) await this.app.workspace.getLeaf("tab").openFile(file);
@@ -1028,6 +1151,7 @@ export default class ExtendLMPlugin extends Plugin {
           // The note was deleted: there is nothing to keep in sync, and it is not made again.
           delete this.settings.chatNote;
           await this.saveSettings();
+          this.chatSyncChanged();
           if (asked) new Notice(t("chat_sync_gone", { path: note.path }), SUMMARY_NOTICE_MS);
           said = true;
         } else {
@@ -1108,6 +1232,293 @@ export default class ExtendLMPlugin extends Plugin {
       await this.saveSettings();
     }
     return missing;
+  }
+
+  // Limits
+
+  private async accountOf(authUserId: string): Promise<Account> {
+    const accounts = await this.accounts();
+    const account = accounts.find((candidate) => candidate.authUserId === authUserId);
+    if (!account) {
+      this.accountsCache = null;
+      const code = accounts.length === 0 ? "extension_disconnected" : "notebook_user_not_found";
+      throw new McpError("tool", code, { code });
+    }
+    return account;
+  }
+
+  /** What the account's plan allows, read at most every ten minutes. */
+  private async accountLimits(authUserId: string): Promise<NotebookLimits> {
+    const cached = this.limitsCache.get(authUserId);
+    if (cached && Date.now() - cached.at < LIMITS_CACHE_MS) return cached.limits;
+    const limits = await this.api.limits(await this.accountOf(authUserId));
+    this.limitsCache.set(authUserId, { at: Date.now(), limits });
+    return limits;
+  }
+
+  /** The gauge at the top of the sidebar: the plan's limits and the account's usage. */
+  showLimits(): void {
+    showLimitsDialog(this.app, this);
+  }
+
+  /** What the limits dialog shows, read now. */
+  async readLimits(): Promise<LimitsReading> {
+    const notebook = this.settings.notebook;
+    const authUserId = notebook?.authUserId ?? this.settings.accountId;
+    if (authUserId === undefined) throw new McpError("cancelled", "No account chosen");
+    return this.withAccess(async () => {
+      const account = await this.accountOf(authUserId);
+      this.limitsCache.delete(authUserId);
+      const limits = await this.accountLimits(authUserId);
+      // The meter is an extra: without a reading the limits are shown all the same.
+      const usage = await this.api.usage(account).catch(() => null);
+      const sources = notebook ? (await this.api.sources(await this.target(notebook))).filter((source) => source.kind === "source").length : undefined;
+      // How many notebooks the account has: the list the selector shows, read now when it is not at hand.
+      let listed = this.notebooksCache.get(authUserId);
+      if (!listed || Date.now() - listed.at >= NOTEBOOKS_CACHE_MS) {
+        listed = { at: Date.now(), notebooks: await this.api.notebooks(account) };
+        this.notebooksCache.set(authUserId, listed);
+      }
+      return { notebook: notebook ? notebookLabel(notebook, t("notebook_untitled")) : undefined, sources, notebooks: listed.notebooks.length, limits, usage };
+    });
+  }
+
+  // The folders that are watched
+
+  /**
+   * The files of a folder that can be sources. What came out of a notebook, and what the plugin itself wrote
+   * there, is left out: sending it would copy the notebook into itself.
+   */
+  private watchable(folder: string): TFile[] {
+    const own = new Set<string>(this.settings.jobs.flatMap((job) => (job.path ? [job.path] : [])));
+    if (this.settings.chatNote) own.add(this.settings.chatNote.path);
+    return this.app.vault.getFiles().filter((file) => {
+      if (!inFolder(file.path, folder) || !isSendable(file) || own.has(file.path)) return false;
+      return !(isNote(file) && isExportedByExtendLM(this.app.metadataCache.getFileCache(file)?.frontmatter));
+    });
+  }
+
+  private watchPlanNow(watch: Pick<WatchedFolder, "folder" | "failed" | "notebookId">, all: boolean): { files: TFile[]; plan: WatchPlan } {
+    const files = this.watchable(watch.folder);
+    const sent = this.settings.sent[watch.notebookId] ?? {};
+    const seen = files.map((file): WatchFile => ({ path: file.path, mtime: file.stat.mtime, size: file.stat.size, note: file.extension === "md" }));
+    // What is in a folder when it is added is whole already: only what comes later is given time.
+    return { files, plan: watchPlan(seen, watch, (path) => sent[path] !== undefined, Date.now(), all ? { note: 0, file: 0 } : this.watchSettle) };
+  }
+
+  /** How many files of a folder the notebook in use does not have yet: what watching the folder sends first. */
+  newInFolder(folder: string): number | null {
+    const notebook = this.settings.notebook;
+    const path = folder ? normalizePath(folder) : "";
+    if (!notebook || !path || path === "/" || !this.app.vault.getFolderByPath(path)) return null;
+    return this.watchPlanNow({ folder: path, notebookId: notebook.id }, true).plan.due.length;
+  }
+
+  /** The watched folders and what each holds that is not sent yet, for their dialog. */
+  watchStates(): { watch: WatchedFolder; due: number; waiting: number; failed: number }[] {
+    return this.settings.watches.map((watch) => {
+      const { plan } = this.watchPlanNow(watch, false);
+      return { watch, due: plan.due.length, waiting: plan.waiting, failed: plan.failed };
+    });
+  }
+
+  /** How many sources the notebook in use has, and how many its plan allows. */
+  async sourceRoom(): Promise<{ count: number; limit?: number }> {
+    const notebook = await this.currentNotebook();
+    return this.withAccess(async () => {
+      const count = (await this.api.sources(await this.target(notebook))).filter((source) => source.kind === "source").length;
+      const limit = (await this.accountLimits(notebook.authUserId).catch((): NotebookLimits => ({}))).sourceLimit;
+      return { count, limit };
+    });
+  }
+
+  /** The folder a dialog starts with: the one of the open note. */
+  startFolder(): string {
+    return this.openFolder();
+  }
+
+  /** The dialog that imports a folder into the notebook in use, once or with auto sync. */
+  showImportFolder(): void {
+    showImportFolderDialog(this.app, this);
+  }
+
+  /** The dialog that lists the folders that are kept in sync. */
+  showSyncedFolders(): void {
+    showSyncedFoldersDialog(this.app, this);
+  }
+
+  /** Whether the folder is kept in sync with the notebook in use. */
+  isSyncedFolder(folder: string): boolean {
+    const notebook = this.settings.notebook;
+    const path = folder.trim() ? normalizePath(folder) : "";
+    return notebook !== undefined && this.settings.watches.some((watch) => sameWatch(watch, { folder: path, notebookId: notebook.id }));
+  }
+
+  /**
+   * Imports a folder into the notebook in use: its files that the notebook does not have yet are sent as
+   * sources now. With auto sync the folder is kept in sync: files that are added to it later follow by
+   * themselves. Says whether there was anything to do.
+   */
+  async importFolder(folder: string, autoSync: boolean): Promise<boolean> {
+    const path = folder.trim() ? normalizePath(folder) : "";
+    if (!path || path === "/" || !this.app.vault.getFolderByPath(path)) {
+      new Notice(t("watch_pick_folder"));
+      return false;
+    }
+    const notebook = await this.currentNotebook();
+    const title = notebookLabel(notebook, t("notebook_untitled"));
+    const watch: WatchedFolder = { folder: path, notebookId: notebook.id, authUserId: notebook.authUserId, notebookTitle: title, failed: {} };
+    const synced = this.settings.watches.find((other) => sameWatch(other, watch));
+    if (!autoSync && !synced && this.watchPlanNow(watch, true).plan.due.length === 0) {
+      new Notice(t("watch_now_none"));
+      return false;
+    }
+    if (autoSync && !synced) {
+      this.settings.watches.push(watch);
+      await this.saveSettings();
+      this.refreshViews();
+      new Notice(t("watch_started", { folder: path, notebook: title }));
+    }
+    // What the folder holds now goes at once, whether or not the folder is kept in sync afterwards.
+    void this.syncWatchedFolders(true, synced ?? watch);
+    return true;
+  }
+
+  /** Stops keeping a folder in sync. The sources that were sent stay in the notebook. */
+  async stopWatching(watch: WatchedFolder): Promise<void> {
+    const at = this.settings.watches.indexOf(watch);
+    if (at < 0) return;
+    this.settings.watches.splice(at, 1);
+    await this.saveSettings();
+    this.refreshViews();
+    new Notice(t("watch_stopped", { folder: watch.folder }));
+  }
+
+  /**
+   * Sends the files of the synced folders that their notebooks do not have yet, as many as each notebook has
+   * room for. It runs by itself when something happened in a folder, and from "Sync now". By itself it asks
+   * nothing, and gives up quietly while the browser is away; a look that finds another one running leaves it
+   * at that. `imported` is a folder that is being imported: what it holds is whole and goes at once, to its
+   * end, and when the folder is not kept in sync it is the only one that is looked at.
+   */
+  syncWatchedFolders(asked = false, imported?: WatchedFolder): Promise<void> {
+    const running = this.watchRun;
+    if (running && !asked && !imported) return running;
+    // A click waits for the look that is running, and then has its own.
+    const run: Promise<void> = (running ?? Promise.resolve()).then(() => this.syncWatchedFoldersNow(asked, imported)).finally(() => {
+      if (this.watchRun === run) this.watchRun = null;
+    });
+    this.watchRun = run;
+    return run;
+  }
+
+  private async syncWatchedFoldersNow(asked: boolean, imported: WatchedFolder | undefined): Promise<void> {
+    const once = imported !== undefined && !this.settings.watches.includes(imported);
+    const folders = once && imported ? [imported] : [...this.settings.watches];
+    if (folders.length === 0) return;
+    try {
+      if (!this.session.isSignedIn()) {
+        if (asked) throw new McpError("sign_in_required", "Not signed in");
+        return;
+      }
+      if (!once) this.watchDirty = false;
+      let waiting = 0;
+      let said = false;
+      // The sources of a notebook are counted once, for all the folders that go to it.
+      const counts = new Map<string, number>();
+      for (const watch of folders) {
+        const whole = watch === imported;
+        let run = await this.syncWatchedFolder(watch, asked, whole, counts);
+        said ||= run.said;
+        // A folder that is being imported goes to its end, not a batch at each look.
+        while (whole && run.added > 0 && run.left > 0) {
+          run = await this.syncWatchedFolder(watch, asked, whole, counts);
+          said ||= run.said;
+        }
+        waiting += run.waiting;
+      }
+      if (!once) this.watchWaiting = waiting;
+      if (asked && !said) new Notice(waiting > 0 ? tCount("watch_state_waiting", waiting) : t(once ? "watch_now_none" : "watch_all_idle"));
+    } catch (error) {
+      if (asked) {
+        this.report(error);
+      } else {
+        // The browser is away, or the server: the folders are looked at again later, not every half minute.
+        this.noteProblem(error);
+        this.watchDirty = true;
+        this.watchRetryAt = Date.now() + WATCH_RETRY_MS;
+      }
+    }
+  }
+
+  /**
+   * One folder's turn: a batch of its new files. Says how many were added, how many are left for the next
+   * turn, how many still wait to be whole, and whether a notice was shown.
+   */
+  private async syncWatchedFolder(watch: WatchedFolder, asked: boolean, all: boolean, counts: Map<string, number>): Promise<{ waiting: number; said: boolean; added: number; left: number }> {
+    if (!this.app.vault.getFolderByPath(watch.folder)) {
+      // The folder was deleted: there is nothing left to keep in sync.
+      this.settings.watches = this.settings.watches.filter((other) => other !== watch);
+      await this.saveSettings();
+      this.refreshViews();
+      new Notice(t("watch_folder_gone", { folder: watch.folder }), SUMMARY_NOTICE_MS);
+      return { waiting: 0, said: true, added: 0, left: 0 };
+    }
+    const { files, plan } = this.watchPlanNow(watch, all);
+    if (plan.due.length === 0) return { waiting: plan.waiting, said: false, added: 0, left: 0 };
+    const byPath = new Map(files.map((file) => [file.path, file]));
+    const notebook = { id: watch.notebookId, authUserId: watch.authUserId };
+    const send = async (): Promise<{ limit: number | undefined; batch: WatchFile[]; report: SendReport | null }> => {
+      const target = await this.target(notebook);
+      // Without a known limit Gemini Notebook itself refuses what does not fit.
+      const limit = (await this.accountLimits(watch.authUserId).catch((): NotebookLimits => ({}))).sourceLimit;
+      const count = counts.get(watch.notebookId) ?? (await this.api.sources(target)).filter((source) => source.kind === "source").length;
+      counts.set(watch.notebookId, count);
+      const batch = plan.due.slice(0, fitting(plan.due.length, count, limit));
+      if (batch.length === 0) return { limit, batch, report: null };
+      const items = batch.flatMap((item) => {
+        const file = byPath.get(item.path);
+        return file ? [this.itemFor(file)] : [];
+      });
+      // A file that was never sent replaces nothing, so there is nothing to ask.
+      const report = await this.sync.send(target, items, { kind: "source" });
+      counts.set(watch.notebookId, count + report.added);
+      return { limit, batch, report };
+    };
+    // Only a click may lead to a question about more access.
+    const { limit, batch, report } = asked ? await this.withAccess(send) : await send();
+    const names = { folder: watch.folder, notebook: watch.notebookTitle || t("notebook_untitled") };
+    if (!report) {
+      // The notebook is full: said once, and whenever it is asked for.
+      const say = !watch.full || asked;
+      if (say) new Notice(t("watch_full", { ...names, limit: limit ?? 0 }), SUMMARY_NOTICE_MS);
+      if (!watch.full) {
+        watch.full = true;
+        await this.saveSettings();
+      }
+      return { waiting: plan.waiting, said: say, added: 0, left: plan.due.length };
+    }
+    // A file that could not be sent is left alone until it changes.
+    const failedTitles = new Set(report.failed.map((item) => item.title));
+    const failed = (watch.failed ??= {});
+    for (const item of batch) {
+      const file = byPath.get(item.path);
+      if (file && report.ids[item.path] === undefined && failedTitles.has(file.basename)) failed[item.path] = item.mtime;
+    }
+    if (report.added > 0) watch.full = false;
+    await this.saveSettings();
+    if (report.added > 0) new Notice(tCount("watch_sent", report.added, names), SUMMARY_NOTICE_MS);
+    const failure = report.failed[0];
+    if (failure) new Notice(tCount("watch_failed", report.failed.length, { ...names, reason: explainError(failure.error) }), SUMMARY_NOTICE_MS);
+    if (report.stoppedBy) throw report.stoppedBy;
+    // What did not fit into this turn goes with the next one.
+    const left = plan.due.length - batch.length;
+    if (left > 0 && this.settings.watches.includes(watch)) this.watchDirty = true;
+    if (report.added > 0) {
+      this.sourcesCache = null;
+      this.refreshViews("sources");
+    }
+    return { waiting: plan.waiting, said: report.added > 0 || failure !== undefined, added: report.added, left };
   }
 
   // Studio
@@ -1227,6 +1638,8 @@ export default class ExtendLMPlugin extends Plugin {
         desc: t("sources_import_desc", { notebook: name }),
         choose: t("sources_import_choose"),
         selected: (count) => t("sources_import_selected", { count }),
+        // The sources are saved into the vault: the button says so.
+        button: t("common_save"),
         // The dialog can be narrowed to one type of source and sorted, like the list it was opened from.
         typeLabel: sourceTypeLabel,
         typeTip: t("sources_filter_tip"),
@@ -1473,8 +1886,9 @@ export default class ExtendLMPlugin extends Plugin {
   /** Opens the dialog for a new Studio item, on the given kind when the sidebar's button named one. */
   openGenerate(kind?: string): void {
     this.refreshStudioConfig();
+    // The dialog opens at once: it reads the list of sources itself, to say how many the item would use.
     void this.currentNotebook()
-      .then(async () => new GenerateModal(this.app, this, (await this.enabledSourceIds(true)).length, kind).open())
+      .then(() => new GenerateModal(this.app, this, kind).open())
       .catch((error: unknown) => this.report(error));
   }
 

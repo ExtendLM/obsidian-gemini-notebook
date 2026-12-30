@@ -55,6 +55,8 @@ const UPLOAD_NAMES = {
 const TOOL_SCOPES = {
   extension_status: ["notebooks:read"],
   list_notebook_users: ["notebooks:read"],
+  get_notebooklm_capabilities: ["notebooks:read"],
+  get_gemini_notebook_usage: ["notebooks:read"],
   list_notebooks: ["notebooks:read"],
   list_notebook_sources: ["notebooks:read", "sources:read"],
   delete_source: ["notebooks:read", "sources:read", "sources:write"],
@@ -85,7 +87,7 @@ const TASK_TOOLS = new Set(["add_text_source", "add_file_source", "add_pdf_sourc
 const KEYLESS_TASKS = new Set(["ask_notebook", "export_artifact"]);
 const NEEDS_BROWSER = new Set(["list_notebooks", "list_notebook_sources", "delete_source", "list_notebook_notes", "update_note", "create_note", "create_notebook", "prepare_pdf_source_upload", "prepare_epub_source_upload", "add_pdf_source", "add_epub_source", "list_notebook_artifacts", "export_artifact", "delete_artifact", ...Object.keys(GENERATORS), "add_text_source", "prepare_file_source_upload", "add_file_source", "ask_notebook"]);
 
-for (const name of ["get_notebook_note", "get_notebook_source", "list_notebook_mind_maps", "get_last_notebook_chat"]) NEEDS_BROWSER.add(name);
+for (const name of ["get_notebook_note", "get_notebook_source", "list_notebook_mind_maps", "get_last_notebook_chat", "get_notebooklm_capabilities", "get_gemini_notebook_usage"]) NEEDS_BROWSER.add(name);
 const token = (prefix) => prefix + randomBytes(24).toString("base64url");
 const isLoopback = (url) => url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
 
@@ -97,6 +99,22 @@ export const startFakeServer = async (port = 0) => {
     accessLifetimeSeconds: 18000,
     pollsBeforeDone: 1,
     pageSize: 2,
+    // What the account's Gemini Notebook plan allows, and its usage meter.
+    planName: "Google AI Pro",
+    sourceLimit: 300,
+    notebookLimit: 500,
+    usage: {
+      status: "metered",
+      generate_later_available: false,
+      windows: [
+        { kind: "five_hour", used_percent: 27, remaining_percent: 73, resets_at_unix_ms: Date.UTC(2030, 0, 15, 18, 40) },
+        { kind: "weekly", used_percent: 9, remaining_percent: 91, resets_at_unix_ms: null },
+      ],
+      actions: [
+        { action: "chat", has_sufficient_quota: true, estimated_cost_percent: 1 },
+        { action: "video_overview", has_sufficient_quota: false, estimated_cost_percent: 40 },
+      ],
+    },
     users: [{ auth_user_id: "0", is_selected: true, email: "first@example.com" }, { auth_user_id: "1", is_selected: false }],
     notebooks: {
       "0": [
@@ -192,6 +210,10 @@ export const startFakeServer = async (port = 0) => {
     if (name === "list_notebook_users") {
       return toolOk({ connections: state.extensionConnected ? [{ extension_connection: CONNECTION, emails_shared: true, users: state.users }] : [] });
     }
+    if (name === "get_notebooklm_capabilities") {
+      return toolOk({ authenticated: true, capabilities: { plan_name: state.planName, tier: "NOTEBOOKLM_TIER_PRO", source_limit: state.sourceLimit, notebook_limit: state.notebookLimit, output_language: null } });
+    }
+    if (name === "get_gemini_notebook_usage") return toolOk(state.usage);
     if (name === "list_notebook_mind_maps") {
       const maps = (notebook(args)?.artifacts ?? []).filter((item) => item.kind === "mind_map");
       return toolOk({ items: maps.map((map) => ({ ...map, storage: "artifact" })) });

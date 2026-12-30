@@ -2,7 +2,7 @@ import { Modal, Notice, Setting, type App } from "obsidian";
 
 import { t } from "../i18n";
 import type { NoteChange, SyncDirection } from "../linkedNotes";
-import { listed, orderIn, ordersFor, typeCounts, type Listed, type ListOrder, type ListView } from "../listView";
+import { folderCounts, isUnderFolder, listed, orderIn, ordersFor, typeCounts, type Listed, type ListOrder, type ListView } from "../listView";
 import { validFolder } from "../obsidian/noteFiles";
 import { FolderSuggest } from "./fileSuggest";
 import { renderTypeAndOrder } from "./listControls";
@@ -21,7 +21,12 @@ export interface ImportItem {
   /** What the list can be narrowed to, and when the item was made, for a dialog that offers types and orders. */
   type?: string;
   date?: number;
+  /** The vault folder a file lies in ("" is the top folder), for a dialog that lists files: it offers the folders. */
+  folder?: string;
 }
+
+/** The choice "every folder" in the list of folders: no vault path begins with a slash. */
+const ALL_FOLDERS = "/";
 
 export interface SyncChoice {
   change: NoteChange;
@@ -43,7 +48,12 @@ export interface ImportWords {
   typeTip?: string;
   /** The type and the order the dialog starts with: the ones of the list it was opened from. */
   view?: { type: string; order: string };
+  /** Nothing is saved into the vault: the dialog has no folder to ask for. */
+  noFolder?: boolean;
 }
+
+/** A list is drawn up to this many rows; the search narrows a longer one. */
+const MAX_ROWS = 300;
 
 class ImportModal extends Modal {
   constructor(
@@ -59,12 +69,16 @@ class ImportModal extends Modal {
 
   override onOpen(): void {
     this.setTitle(this.words.title);
+    // The list scrolls by itself; what is above and below it stays in place.
+    this.modalEl.addClass("extendlm-list-modal");
     const el = this.contentEl;
     el.createEl("p", { text: this.words.desc });
-    new Setting(el).setName(t("generate_folder")).setDesc(t("folder_hint")).addText((input) => {
-      input.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
-      new FolderSuggest(this.app, input.inputEl);
-    });
+    if (!this.words.noFolder) {
+      new Setting(el).setName(t("generate_folder")).setDesc(t("folder_hint")).addText((input) => {
+        input.setPlaceholder(t("folder_top")).setValue(this.folder).onChange((value) => (this.folder = value.trim().replace(/^\/+|\/+$/g, "")));
+        new FolderSuggest(this.app, input.inputEl);
+      });
+    }
     const selected = new Set<string>();
     const filter = el.createEl("input", { type: "search", cls: "extendlm-prompt-input", placeholder: t("notes_filter") });
     // The rows as a list sees them. Without types and orders the dialog shows them as they came, by title only.
@@ -75,14 +89,22 @@ class ImportModal extends Modal {
     const start = this.words.view;
     const view: ListView = { query: "", type: start && types.has(start.type) ? start.type : "", order: orderIn(start?.order, orders) };
     const viewRow = typeLabel ? el.createDiv({ cls: "extendlm-list-row extendlm-import-view" }) : null;
+    // A list of files can be narrowed to a folder, its subfolders included. Null shows every folder.
+    const folders = folderCounts(this.notes.flatMap((note) => (note.folder === undefined ? [] : [note.folder])));
+    let inFolder: string | null = null;
     const controls = new Setting(el);
     const list = el.createDiv({ cls: "extendlm-note-list" });
     const footer = new Setting(el);
     const update = (): void => { footer.setName(this.words.selected(selected.size)); };
-    const visible = (): ImportItem[] => listed(this.notes, read, { ...view, query: filter.value });
+    const visible = (): ImportItem[] => {
+      const chosen = inFolder;
+      const within = chosen === null ? this.notes : this.notes.filter((note) => note.folder !== undefined && isUnderFolder(note.folder, chosen));
+      return listed(within, read, { ...view, query: filter.value });
+    };
     const render = (): void => {
       list.empty();
-      for (const note of visible()) {
+      const shown = visible();
+      for (const note of shown.slice(0, MAX_ROWS)) {
         const row = list.createEl("label", { cls: "extendlm-import-row" });
         const box = row.createEl("input", { type: "checkbox" });
         box.checked = selected.has(note.id);
@@ -94,6 +116,7 @@ class ImportModal extends Modal {
         row.createSpan({ cls: "extendlm-import-title", text: note.title || t("notebook_untitled") });
         if (note.detail) row.createSpan({ cls: "extendlm-muted extendlm-import-detail", text: note.detail });
       }
+      if (shown.length > MAX_ROWS) list.createDiv({ cls: "extendlm-muted extendlm-list-hint", text: t("list_more", { count: shown.length - MAX_ROWS }) });
       update();
     };
     controls.addButton((button) => button.setButtonText(t("notes_select_all")).onClick(() => {
@@ -104,12 +127,33 @@ class ImportModal extends Modal {
       render();
     }));
     filter.addEventListener("input", render);
-    if (viewRow && typeLabel) renderTypeAndOrder(viewRow, { view, total: this.notes.length, types, typeLabel, typeTip: this.words.typeTip ?? t("studio_filter_tip"), orders, changed: render });
+    if (viewRow && typeLabel) {
+      renderTypeAndOrder(viewRow, {
+        view,
+        total: this.notes.length,
+        types,
+        typeLabel,
+        typeTip: this.words.typeTip ?? t("studio_filter_tip"),
+        orders,
+        changed: render,
+        between: (row) => {
+          if (folders.size === 0) return;
+          const select = row.createEl("select", { cls: "dropdown extendlm-list-folder", attr: { "aria-label": t("list_folder_tip") } });
+          select.createEl("option", { value: ALL_FOLDERS, text: t("list_folder_all") + " (" + this.notes.length + ")" });
+          for (const [path, count] of folders) select.createEl("option", { value: path, text: (path || t("folder_top")) + " (" + count + ")" });
+          select.value = ALL_FOLDERS;
+          select.addEventListener("change", () => {
+            inFolder = select.value === ALL_FOLDERS ? null : select.value;
+            render();
+          });
+        },
+      });
+    }
     render();
     footer.addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()))
       .addButton((button) => button.setButtonText(this.words.button ?? t("notes_import_button")).setCta().onClick(() => {
         if (!selected.size) return new Notice(this.words.choose);
-        if (!validFolder(this.folder)) return new Notice(t("notes_bad_folder"));
+        if (!this.words.noFolder && !validFolder(this.folder)) return new Notice(t("notes_bad_folder"));
         this.finish({ ids: [...selected], folder: this.folder });
         this.close();
       }));

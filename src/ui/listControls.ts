@@ -19,20 +19,21 @@ export const renderTypeAndOrder = (
     typeTip: string;
     orders: readonly ListOrder[];
     changed: (what: "type" | "order") => void;
+    /** Another list between the two, such as the folders of a list of files. */
+    between?: (row: HTMLElement) => void;
   },
 ): void => {
   const { view } = options;
-  // A list with one type of item has nothing to narrow.
-  if (options.types.size > 1) {
-    const type = row.createEl("select", { cls: "dropdown extendlm-list-type", attr: { "aria-label": options.typeTip } });
-    type.createEl("option", { value: "", text: t("studio_filter_all") + " (" + options.total + ")" });
-    for (const [value, count] of options.types) type.createEl("option", { value, text: options.typeLabel(value) + " (" + count + ")" });
-    type.value = view.type;
-    type.addEventListener("change", () => {
-      view.type = type.value;
-      options.changed("type");
-    });
-  }
+  // The list of types is always there, also when everything is of one type: it says which type that is.
+  const type = row.createEl("select", { cls: "dropdown extendlm-list-type", attr: { "aria-label": options.typeTip } });
+  type.createEl("option", { value: "", text: t("studio_filter_all") + " (" + options.total + ")" });
+  for (const [value, count] of options.types) type.createEl("option", { value, text: options.typeLabel(value) + " (" + count + ")" });
+  type.value = view.type;
+  type.addEventListener("change", () => {
+    view.type = type.value;
+    options.changed("type");
+  });
+  options.between?.(row);
   const order = row.createEl("select", { cls: "dropdown extendlm-list-order", attr: { "aria-label": t("list_order_tip") } });
   for (const value of options.orders) order.createEl("option", { value, text: orderLabel(value) });
   order.value = view.order;
@@ -40,6 +41,13 @@ export const renderTypeAndOrder = (
     view.order = order.value as ListOrder;
     options.changed("order");
   });
+};
+
+/** While a list is read from Gemini Notebook: a turning ring and a line that says what is read. */
+export const renderListLoading = (container: HTMLElement, text: string): void => {
+  const row = container.createDiv({ cls: "extendlm-thinking extendlm-list-loading" });
+  row.createSpan({ cls: "extendlm-spinner", attr: { "aria-hidden": "true" } });
+  row.createSpan({ cls: "extendlm-muted", text });
 };
 
 /** The search field of a list; what is typed is written into `view` before `changed` runs. */

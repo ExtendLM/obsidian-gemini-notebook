@@ -13,3 +13,9 @@ export const folderSetting = (folder: string, unset: boolean): string => {
   if (!folder.trim()) return unset ? "" : TOP_FOLDER;
   return trimFolder(folder) || TOP_FOLDER;
 };
+
+/**
+ * What the setting holds after a save dialog whose "Remember this folder" switch showed whether a folder was
+ * remembered: on, the folder as the dialog has it now; off, none is remembered any more.
+ */
+export const rememberedAfter = (folder: string, remember: boolean): string => (remember ? folderSetting(folder, false) : "");

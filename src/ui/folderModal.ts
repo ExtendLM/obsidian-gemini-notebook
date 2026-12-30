@@ -20,6 +20,8 @@ interface FolderPrompt {
   folderDesc: string;
   /** What remembering the folder does; without it the dialog has no such switch (a one-off choice). */
   rememberDesc?: string;
+  /** The folder the field starts with is a remembered one: the switch starts on. */
+  remembered?: boolean;
   /** Rows of the caller's own, above the buttons. */
   more?: (container: HTMLElement) => void;
 }
@@ -36,6 +38,7 @@ class FolderModal extends Modal {
   ) {
     super(app);
     this.folder = prompt.folder;
+    this.remember = prompt.remembered === true;
   }
 
   override onOpen(): void {
