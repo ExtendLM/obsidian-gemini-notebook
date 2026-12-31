@@ -15,6 +15,11 @@ export default defineConfig([
     },
   },
   {
+    // The directory scan also checks callbacks that return Obsidian's chainable settings.
+    files: ["src/**/*.ts"],
+    rules: { "@typescript-eslint/no-misused-promises": "error" },
+  },
+  {
     // Tests run under Node and talk to the fake server with fetch.
     files: ["tests/**/*.ts"],
     rules: { "no-restricted-globals": "off" },

@@ -16,7 +16,7 @@ interface Row {
   /** Read each time the row is drawn, so it follows the plugin's state. */
   desc: () => string;
   /** Adds the row's buttons or toggle, also each time the row is drawn. */
-  build?: (setting: Setting) => void;
+  build: (setting: Setting) => void;
 }
 
 export class SettingsTab extends PluginSettingTab {
@@ -33,24 +33,31 @@ export class SettingsTab extends PluginSettingTab {
   // Obsidian keeps these definitions from the moment the tab is registered, so what changes later (signed in
   // or not, the chosen notebook) is read inside render, which runs each time the tab is shown.
   override getSettingDefinitions(): SettingDefinitionItem[] {
-    return this.rows().map((row) => {
-      const build = row.build;
-      return build ? { name: row.name, desc: row.desc(), render: (setting: Setting) => build(setting.setName(row.name).setDesc(row.desc())) } : { name: row.name, desc: row.desc() };
-    });
+    return this.rows().map((row) => ({
+      name: row.name,
+      desc: row.desc(),
+      render: (setting: Setting) => {
+        row.build(setting.setName(row.name).setDesc(row.desc()));
+      },
+    }));
   }
 
   /** Obsidian before 1.13. */
   override display(): void {
+    this.renderLegacy();
+  }
+
+  private renderLegacy(): void {
     this.containerEl.empty();
     for (const row of this.rows()) {
       const setting = new Setting(this.containerEl).setName(row.name).setDesc(row.desc());
-      row.build?.(setting);
+      row.build(setting);
     }
   }
 
   private redraw(): void {
     if (requireApiVersion("1.13.0")) this.update();
-    else this.display();
+    else this.renderLegacy();
   }
 
   private rows(): Row[] {
@@ -59,15 +66,16 @@ export class SettingsTab extends PluginSettingTab {
       {
         name: t("settings_requirements_name"),
         desc: () => t("settings_requirements_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting
             .addButton((button) => button.setButtonText(t("settings_get_extension")).onClick(() => window.open(EXTENSION_URL)))
-            .addButton((button) => button.setButtonText(t("settings_setup_guide")).onClick(() => window.open(SETUP_GUIDE_URL))),
+            .addButton((button) => button.setButtonText(t("settings_setup_guide")).onClick(() => window.open(SETUP_GUIDE_URL)));
+        },
       },
       {
         name: t("settings_account_name"),
         desc: () => t(plugin.session.isSignedIn() ? "settings_account_signed_in" : "settings_account_signed_out"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addButton((button) => {
             const signedIn = plugin.session.isSignedIn();
             button.setButtonText(t(signedIn ? "command_sign_out" : "command_sign_in")).onClick(async () => {
@@ -77,12 +85,13 @@ export class SettingsTab extends PluginSettingTab {
               this.redraw();
             });
             if (!signedIn) button.setCta();
-          }),
+          });
+        },
       },
       {
         name: t("settings_connection_name"),
         desc: () => this.connectionResult ?? t("settings_connection_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addButton((button) =>
             button.setButtonText(t("settings_connection_check")).onClick(async () => {
               button.setDisabled(true);
@@ -93,7 +102,8 @@ export class SettingsTab extends PluginSettingTab {
               }
               this.redraw();
             }),
-          ),
+          );
+        },
       },
       {
         name: t("settings_notebook_name"),
@@ -101,7 +111,7 @@ export class SettingsTab extends PluginSettingTab {
           const notebook = plugin.settings.notebook;
           return notebook ? notebookLabel(notebook, t("notebook_untitled")) : t("settings_notebook_none");
         },
-        build: (setting) =>
+        build: (setting) => {
           setting.addButton((button) =>
             button.setButtonText(t("settings_notebook_choose")).onClick(async () => {
               try {
@@ -111,24 +121,26 @@ export class SettingsTab extends PluginSettingTab {
               }
               this.redraw();
             }),
-          ),
+          );
+        },
       },
       {
         name: t("settings_include_note_name"),
         desc: () => t("settings_include_note_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addToggle((toggle) =>
             toggle.setValue(plugin.settings.includeActiveNote).onChange(async (value) => {
               plugin.settings.includeActiveNote = value;
               await plugin.saveSettings();
               plugin.refreshViews();
             }),
-          ),
+          );
+        },
       },
       {
         name: t("settings_keep_chat_name"),
         desc: () => t("settings_keep_chat_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addToggle((toggle) =>
             toggle.setValue(plugin.settings.keepChat).onChange(async (value) => {
               plugin.settings.keepChat = value;
@@ -136,66 +148,72 @@ export class SettingsTab extends PluginSettingTab {
               if (!value) plugin.settings.chats = {};
               await plugin.saveSettings();
             }),
-          ),
+          );
+        },
       },
       {
         name: t("settings_studio_folder_name"),
         desc: () => t("settings_studio_folder_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addText((text) => {
             text.setValue(plugin.settings.studioFolder).onChange(async (value) => {
               plugin.settings.studioFolder = folderSetting(value, true);
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);
-          }),
+          });
+        },
       },
       {
         name: t("settings_chat_folder_name"),
         desc: () => t("settings_chat_folder_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addText((text) => {
             text.setValue(plugin.settings.chatFolder).onChange(async (value) => {
               plugin.settings.chatFolder = folderSetting(value, true);
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);
-          }),
+          });
+        },
       },
       {
         name: t("settings_source_folder_name"),
         desc: () => t("settings_source_folder_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addText((text) => {
             text.setValue(plugin.settings.sourceFolder).onChange(async (value) => {
               plugin.settings.sourceFolder = folderSetting(value, true);
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);
-          }),
+          });
+        },
       },
       {
         name: t("settings_notebook_folder_name"),
         desc: () => t("settings_notebook_folder_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addText((text) => {
             text.setValue(plugin.settings.notebookFolder).onChange(async (value) => {
               plugin.settings.notebookFolder = value.trim().replace(/^\/+|\/+$/g, "");
               await plugin.saveSettings();
             });
             new FolderSuggest(this.app, text.inputEl);
-          }),
+          });
+        },
       },
       {
         name: t("settings_skip_exported_name"),
         desc: () => t("settings_skip_exported_desc"),
-        build: (setting) =>
+        build: (setting) => {
           setting.addToggle((toggle) =>
             toggle.setValue(plugin.settings.skipExported).onChange(async (value) => {
               plugin.settings.skipExported = value;
               await plugin.saveSettings();
             }),
-          ),
+          );
+        },
       },
     ];
   }

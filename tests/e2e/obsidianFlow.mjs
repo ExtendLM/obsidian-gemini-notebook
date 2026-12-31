@@ -2560,10 +2560,15 @@ try {
     app.setting.open();
     app.setting.openTabById("extendlm");
     await sleep(800);
-    const names = [...app.setting.activeTab.containerEl.querySelectorAll(".setting-item-name")].map((el) => el.innerText);
+    const tab = app.setting.activeTab;
+    const names = [...tab.containerEl.querySelectorAll(".setting-item-name")].map((el) => el.innerText);
+    const check = () => [...tab.containerEl.querySelectorAll("button")].find((button) => button.innerText === "Check connection");
+    check().click();
+    const refreshed = await wait(() => tab.containerEl.innerText.includes("The ExtendLM extension is connected") && check()?.disabled === false);
     app.setting.close();
-    return { names };
+    return { names, refreshed };
   `);
+  assert.equal(settingsTab.refreshed, true, "the settings tab should show the connection result and re-enable the button");
   const settings = settingsTab.names;
   // The language of a Studio item is chosen in the Generate dialog only.
   assert.equal(settings.length, 11);
@@ -2573,7 +2578,7 @@ try {
   assert.ok(!settings.some((name) => /language/i.test(name)), "the settings tab still has a language row");
   assert.ok(["Folder for saved chats", "Folder for saved sources", "Folder for saved notebooks"].every((name) => settings.includes(name)));
   assert.equal(settings[0], "Requires the ExtendLM browser extension");
-  step("settings tab lists its rows");
+  step("settings tab lists its rows and refreshes the connection result");
 
   // The gear at the top right of the sidebar opens Obsidian's settings on the plugin's tab.
   const gear = await inObsidian(`

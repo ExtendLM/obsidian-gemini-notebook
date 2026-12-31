@@ -15,7 +15,7 @@ export const linkCitationMarkers = (answer: HTMLElement, references: ReadonlyMap
   }
   for (const node of candidates) {
     const text = node.nodeValue ?? "";
-    const fragment = doc.createDocumentFragment();
+    const fragment = createFragment();
     let consumed = 0;
     // One number in brackets, or several: Gemini Notebook also writes "[1, 2]".
     for (const match of text.matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
