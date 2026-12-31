@@ -1,31 +1,27 @@
 # Gemini Notebook (NotebookLM)
 
-Use Gemini Notebook in Obsidian’s right sidebar. Select two papers, ask “Where do these studies disagree?”
-and click a citation to read the passage behind the answer. Insert the answer into your note or save the
-whole conversation as Markdown.
+Integrate Gemini Notebook (NotebookLM) into the right sidebar with notebook selection, chat with citations, folder importing (with auto-sync), studio generation in Obsidian and automatic studio output (artifact) downloads including Mermaid and Canvas mind maps. Does not require Python or CLI tools. [Set up the plugin](#set-up).
 
 > [!IMPORTANT]
 > **Requires the [ExtendLM browser extension](https://chromewebstore.google.com/detail/extendlm-notebooklm-exten/jefclkefiknlccjcjmkkhlcfkdgcmgcm) with MCP enabled.**
-> Your notebook content passes through ExtendLM’s MCP server to complete requests you authorize.
-> **ExtendLM keeps no permanent copy of your notebook content.** [How data is handled](#network-use-and-privacy)
 
 ## Key features
 
-- **[Notebooks and sources](#sources-and-notes)** — Switch Google accounts, create notebooks and choose which
+- **[Notebooks and sources](#sources-and-notes)** - Switch Google accounts, create notebooks and choose which
   sources Chat and Studio use. Send a selection, a note, multiple files or a folder from your vault.
-- **[Chat with citations](#chat)** — Type `@` to attach files or include the open note. Continue your latest
+- **[Chat with citations](#chat)** - Type `@` to attach files or include the open note. Continue your latest
   Gemini Notebook conversation and save answers with links back to matching vault files.
-- **[Two-way note sync](#syncing-notes)** — Link notebook notes to Markdown files. Review edits in either
+- **[Two-way note sync](#syncing-notes)** - Link notebook notes to Markdown files. Review edits in either
   direction, compare conflicting versions and keep backups.
-- **Optional auto-sync** — Send new files from [watched folders](#sources-and-notes) once. Separately, append
+- **Optional auto-sync** - Send new files from [watched folders](#sources-and-notes) once. Separately, append
   new questions and answers from the same conversation to your [last saved chat](#chat) every 15 minutes.
-- **[Studio generation](#studio)** — Create audio and video overviews, reports, quizzes, flashcards, mind maps,
+- **[Studio generation](#studio)** - Create audio and video overviews, reports, quizzes, flashcards, mind maps,
   slide decks and infographics. Each format remembers whether to save automatically and which folder to use.
-- **[Studio auto-download](#studio)** — Pick a vault folder for a notebook’s existing and future Studio items,
+- **[Studio auto-download](#studio)** - Pick a vault folder for a notebook’s existing and future Studio items,
   including ones you create in the browser.
-- **[Editable mind maps](#studio)** — Turn a map into an Obsidian Canvas with one card per topic, or save it
+- **[Editable mind maps](#studio)** - Turn a map into an Obsidian Canvas with one card per topic, or save it
   as a Markdown outline with a Mermaid diagram for maps of up to 400 topics.
-- **[Notebook export](#save-a-notebook)** — Save sources, notes, Studio items, media and the latest chat in
+- **[Notebook export](#save-a-notebook)** - Save sources, notes, Studio items, media and the latest chat in
   a vault folder with a linked index. Export again to pick up changes while keeping your local edits.
 
 [Set up](#set-up) · [Screenshots](#screenshots) · [Settings](#settings) · [Commands](#commands)

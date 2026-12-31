@@ -1,7 +1,7 @@
 {
   "id": "extendlm",
   "name": "Gemini Notebook (NotebookLM)",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "minAppVersion": "1.11.4",
   "description": "Chat with Gemini Notebook in the sidebar, check citations, and sync linked notes. Generate Studio items, save them automatically, and turn mind maps into editable Canvas boards. Requires the ExtendLM browser extension.",
   "author": "ExtendLM",
