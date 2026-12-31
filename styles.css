@@ -235,6 +235,38 @@ button.extendlm-tab.is-active {
   height: var(--icon-xs);
 }
 
+/* Keep the two download actions together below the Studio filters. */
+.extendlm-studio-downloads {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  margin-inline-start: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.extendlm-studio-downloads .extendlm-small-button {
+  min-width: 0;
+}
+
+button.extendlm-auto-download.is-active {
+  color: var(--text-accent);
+}
+
+.extendlm-download-label,
+.extendlm-auto-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extendlm-auto-folder {
+  max-width: min(12em, 24cqi);
+  color: var(--text-muted);
+  border-inline-start: 1px solid var(--background-modifier-border);
+  padding-inline-start: var(--size-4-2);
+}
+
 /* One button per kind of Studio item: four in a row where the labels fit, fewer where a language's labels
    are longer or the sidebar is narrow. A label is never cut off. */
 .extendlm-kinds {
@@ -261,7 +293,8 @@ button.extendlm-tab.is-active {
 
 /* In a narrow sidebar the tab's buttons keep their icons and tooltips and drop the words. */
 @container (max-width: 340px) {
-  .extendlm-tabs-actions .extendlm-small-button > span:not(.extendlm-button-icon) {
+  .extendlm-tabs-actions .extendlm-small-button > span:not(.extendlm-button-icon),
+  .extendlm-studio-downloads .extendlm-auto-folder {
     display: none;
   }
 }
@@ -636,8 +669,7 @@ button.extendlm-select-notebook {
   font-weight: var(--font-semibold);
 }
 
-/* The Studio list's heading with the choice of one kind of item at its end. */
-/* Above a list in the sidebar: a search by title, then the type, the order and what is done with several items. */
+/* Search, filtering, sorting and bulk actions above the sidebar lists. */
 .extendlm-list-controls {
   display: flex;
   flex: none;
@@ -658,6 +690,44 @@ button.extendlm-select-notebook {
   font-size: var(--font-ui-smaller);
 }
 
+.extendlm-studio-filter .extendlm-list-search {
+  gap: var(--size-2-2);
+}
+
+.extendlm-studio-filter select {
+  min-width: 0;
+  max-width: 33%;
+  font-size: var(--font-ui-smaller);
+  text-overflow: ellipsis;
+}
+
+.extendlm-studio-filter .extendlm-list-order {
+  max-width: 26%;
+}
+
+@container (max-width: 375px) {
+  .extendlm-studio-filter .extendlm-list-search-input {
+    font-size: var(--font-ui-smaller);
+    padding-inline: var(--size-4-1);
+  }
+
+  .extendlm-studio-filter select {
+    padding-inline: var(--size-4-1) var(--size-4-4);
+    background-position: right var(--size-2-1) center, right center;
+  }
+
+  .extendlm-studio-filter .extendlm-list-type {
+    max-width: 35%;
+  }
+}
+
+@container (max-width: 270px) {
+  .extendlm-studio-filter .extendlm-list-search-input,
+  .extendlm-studio-filter select {
+    font-size: calc(var(--font-ui-smaller) - 1px);
+  }
+}
+
 .extendlm-list-row {
   display: flex;
   flex-wrap: wrap;
@@ -673,7 +743,7 @@ button.extendlm-select-notebook {
 }
 
 /* "Save several…" goes to the end of the row. */
-.extendlm-list-row .extendlm-small-button {
+.extendlm-list-row > .extendlm-small-button {
   margin-inline-start: auto;
 }
 

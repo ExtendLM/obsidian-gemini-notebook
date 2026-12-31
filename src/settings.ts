@@ -1,5 +1,6 @@
 import { INCLUDE_ALL, type NotebookSaveRecords, type SaveInclude } from "./notebookSave";
 import type { StudioJob } from "./studio";
+import { readStudioDownloads, type StudioDownload } from "./studioDownloads";
 import { readWatchedFolders, type WatchedFolder } from "./folderWatch";
 import type { StudioKind } from "./studioConfig";
 import type { SavedStudioConfig } from "./studioConfigLoader";
@@ -66,6 +67,8 @@ export interface PluginSettings {
   studioFolder: string;
   /** Each Generate dialog starts with saving on and the usual Studio folder until edited. */
   studioSaveByKind: Partial<Record<StudioKind, StudioSavePreference>>;
+  /** Download all ready Studio items for these notebooks, including items made in the browser. */
+  studioDownloads: StudioDownload[];
   /** Vault folder for chats saved as notes; empty asks every time, "/" is the vault's top folder. */
   chatFolder: string;
   /**
@@ -111,6 +114,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   outputLanguage: "",
   studioFolder: "",
   studioSaveByKind: {},
+  studioDownloads: [],
   chatFolder: "",
   chatSync: false,
   watches: [],
@@ -132,6 +136,7 @@ export const readSettings = (saved: Partial<PluginSettings> | null | undefined):
   ...DEFAULT_SETTINGS,
   ...saved,
   studioSaveByKind: { ...saved?.studioSaveByKind },
+  studioDownloads: readStudioDownloads(saved?.studioDownloads),
   sent: saved?.sent ?? {},
   sentNotes: saved?.sentNotes ?? {},
   recent: saved?.recent ?? {},

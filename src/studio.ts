@@ -3,7 +3,9 @@
 import type { Artifact, ExtendLMApi, NotebookTarget } from "./mcp/api";
 import type { ToolCallOptions } from "./mcp/client";
 import { McpError } from "./mcp/errors";
+import { isConnectionProblem } from "./messages";
 import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "./mindMap";
+import { parentFolder, pathsFor, recordDownload, type StudioDownload } from "./studioDownloads";
 import { STUDIO_SAVE_FORMATS } from "./studioKinds";
 
 export interface StudioJob {
@@ -32,8 +34,10 @@ export interface VaultFiles {
 }
 
 const MAX_KEPT_JOBS = 100;
+type Notebook = Pick<StudioJob, "notebookId" | "authUserId">;
+const sameNotebook = (a: Notebook, b: Notebook): boolean => a.notebookId === b.notebookId && a.authUserId === b.authUserId;
 
-/** JSON export supports both Studio maps and older notes that NotebookLM lists as artifacts. */
+/** JSON export supports both Studio maps and older notes that Gemini Notebook lists as artifacts. */
 export const exportedMindMap = (bytes: ArrayBuffer) => {
   let tree: unknown;
   try {
@@ -68,6 +72,7 @@ export const freePath = (files: Pick<VaultFiles, "exists">, folder: string, name
 export class StudioTracker {
   private checking: Promise<number> | null = null;
   private readonly saving = new Set<string>();
+  private readonly downloading = new Map<StudioDownload, AbortController>();
   /** Called when an item starts or stops being saved, so its row can show that. */
   savingChanged: (() => void) | null = null;
 
@@ -76,8 +81,9 @@ export class StudioTracker {
     private readonly jobs: StudioJob[],
     private readonly files: VaultFiles,
     private readonly persist: () => Promise<void>,
-    private readonly targetFor: (job: Pick<StudioJob, "notebookId" | "authUserId">) => Promise<NotebookTarget>,
+    private readonly targetFor: (job: Notebook) => Promise<NotebookTarget>,
     private readonly changed: (job: StudioJob) => void,
+    private readonly downloads: StudioDownload[] = [],
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -103,6 +109,20 @@ export class StudioTracker {
 
   jobFor(artifactId: string): StudioJob | undefined {
     return this.jobs.find((job) => job.artifactId === artifactId);
+  }
+
+  downloadFor(notebook: { id: string; authUserId: string }): StudioDownload | undefined {
+    return this.downloads.find((entry) => entry.notebookId === notebook.id && entry.authUserId === notebook.authUserId);
+  }
+
+  /** A manual save remains the preferred file for Open. Fall back to the automatic copy. */
+  savedPath(notebook: { id: string; authUserId: string }, id: string): string | undefined {
+    const job = this.jobFor(id);
+    if (job?.path && job.notebookId === notebook.id && job.authUserId === notebook.authUserId && this.files.exists(job.path)) return job.path;
+    const entry = this.downloadFor(notebook);
+    if (!entry) return undefined;
+    const paths = pathsFor(entry, id);
+    return paths.find((path) => parentFolder(path) === entry.folder && this.files.exists(path)) ?? paths.find((path) => this.files.exists(path));
   }
 
   /** Remembers an item that was just started, including its own choice of whether to save. */
@@ -138,14 +158,29 @@ export class StudioTracker {
 
   /** Exports a finished item and writes it into the folder; returns the new file's path. */
   save(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
-    return this.whileSaving(artifact.id, () => this.saveNow(target, artifact, folder, call));
+    return this.whileSaving(artifact.id, async () => {
+      const path = await this.write(target, artifact, folder, call);
+      const entry = this.downloads.find((item) => item.enabled && sameNotebook(item, target) && item.folder === folder);
+      if (entry) recordDownload(entry, artifact.id, path);
+      const job = this.jobFor(artifact.id);
+      if (job) {
+        job.status = "saved";
+        job.path = path;
+        delete job.error;
+      }
+      if (entry || job) await this.persist();
+      if (job) this.changed(job);
+      return path;
+    });
   }
 
-  private async saveNow(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
+  private async write(target: NotebookTarget, artifact: Pick<Artifact, "id" | "title" | "kind">, folder: string, call?: ToolCallOptions): Promise<string> {
     const format = STUDIO_SAVE_FORMATS[artifact.kind];
     if (!format) throw new McpError("tool", "export_not_supported", { code: "export_not_supported" });
     const exported = await this.api.exportArtifact(target, artifact.id, artifact.kind, format.format, call);
+    call?.signal?.throwIfAborted();
     if (folder) await this.files.ensureFolder(folder);
+    call?.signal?.throwIfAborted();
     const path = freePath(this.files, folder, safeFileName(artifact.title), format.extension);
     if (artifact.kind === "mind_map") {
       await this.files.writeText(path, mindMapToMarkdown(exportedMindMap(exported.bytes)));
@@ -154,15 +189,59 @@ export class StudioTracker {
     } else {
       await this.files.writeBinary(path, exported.bytes);
     }
-    const job = this.jobFor(artifact.id);
-    if (job) {
-      job.status = "saved";
-      job.path = path;
-      delete job.error;
-      await this.persist();
-      this.changed(job);
-    }
     return path;
+  }
+
+  stopDownloads(entry?: StudioDownload): void {
+    for (const [current, controller] of this.downloading) {
+      if (entry && entry !== current) continue;
+      controller.abort();
+      this.downloading.delete(current);
+    }
+  }
+
+  /** Scan the complete notebook, regardless of sidebar filters. A later scan retries incomplete exports. */
+  async downloadAll(entry: StudioDownload): Promise<{ saved: number; failed: number } | undefined> {
+    if (!entry.enabled || this.downloading.has(entry)) return;
+    const controller = new AbortController();
+    this.downloading.set(entry, controller);
+    const { signal } = controller;
+    let saved = 0;
+    let failed = 0;
+    try {
+      const target = await this.targetFor(entry);
+      if (signal.aborted) return;
+      const artifacts = await this.api.artifacts(target);
+      for (const artifact of artifacts) {
+        if (signal.aborted) return;
+        const { id, kind, lifecycle } = artifact;
+        if (!id || lifecycle !== "ready" || !Object.hasOwn(STUDIO_SAVE_FORMATS, kind) || this.isSaving(id)) continue;
+        if (pathsFor(entry, id).some((path) => parentFolder(path) === entry.folder && this.files.exists(path))) continue;
+        const job = this.jobs.find((item) => item.artifactId === id && sameNotebook(item, entry));
+        // The 30-second check owns unfinished jobs and their individual save choices.
+        if (job?.status === "generating") continue;
+        if (job?.path && parentFolder(job.path) === entry.folder && this.files.exists(job.path)) {
+          recordDownload(entry, id, job.path);
+          await this.persist();
+          continue;
+        }
+        try {
+          await this.whileSaving(id, async () => {
+            const path = await this.write(target, artifact, entry.folder, { signal });
+            recordDownload(entry, id, path);
+            await this.persist();
+          });
+          saved++;
+        } catch (error) {
+          if (signal.aborted) return;
+          if (isConnectionProblem(error) || (error instanceof McpError && error.kind !== "tool" && error.kind !== "protocol")) throw error;
+          failed++;
+        }
+      }
+      if (!signal.aborted) return { saved, failed };
+    } finally {
+      if (this.downloading.get(entry) === controller) this.downloading.delete(entry);
+    }
   }
 
   /**

@@ -1068,7 +1068,7 @@ try {
     quizTypes: ["Multiple choice:true", "Multiple select:true", "Fill in the blank:false", "Short answer:false"],
     deck: ["Review slide outline"],
   });
-  assert.deepEqual(studioSave.filtering, { labels: ["Generate", "Items"], options: ["All types (3)", "Mind map (1)", "Report (2)"], all: 3, reports: ["Browser report", "Second report"], maps: 1, back: 3 });
+  assert.deepEqual(studioSave.filtering, { labels: ["Generate"], options: ["All types (3)", "Mind map (1)", "Report (2)"], all: 3, reports: ["Browser report", "Second report"], maps: 1, back: 3 });
   assert.deepEqual(studioSave.copying, { buttons: ["Open", "Save a copy to another folder", "Delete"], remember: false, offered: FOLDER, note: "“Browser report” is already in your vault at " + FOLDER + "/Studio/Browser report.md. You can save another copy below; the earlier file stays where it is.", copy: FOLDER + "/Copies/Browser report.md", earlierKept: true, setting: FOLDER + "/Studio" });
   assert.deepEqual(studioSave.reopening, { opened: true, quiet: 0, again: "“Browser report” is already open.", tabsWithIt: 1 });
   step("an item made in the browser asks for its folder; a remembered folder serves the next one, with a spinner while it is saved");
@@ -1209,6 +1209,61 @@ try {
   });
   step("save several Studio items at once into one folder, picked in a dialog");
 
+  // The same Studio button sets, shows, changes and stops a notebook's background downloads.
+  const autoItems = server.state.notebooks["0"][1].artifacts;
+  autoItems.push({ id: "art-existing", title: "Existing audio", kind: "audio", lifecycle: "ready" });
+  const firstDownload = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    view.querySelector('[data-tab="studio"]').click();
+    const button = () => view.querySelector(".extendlm-auto-download");
+    const label = button().innerText.trim();
+    button().click();
+    const modal = await wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Auto-download"));
+    const input = modal.querySelector("input");
+    input.value = FOLDER + "/Studio downloads/First";
+    input.dispatchEvent(new Event("input"));
+    modal.querySelector("button.mod-cta").click();
+    const existing = await wait(() => app.vault.getFileByPath(FOLDER + "/Studio downloads/First/Existing audio.m4a"));
+    const open = await wait(() => [...view.querySelectorAll(".extendlm-artifact")].find((item) => item.innerText.includes("Existing audio"))?.querySelector('[aria-label="Open"]'));
+    return { label, existing: !!existing, open: !!open, shown: button().querySelector(".extendlm-auto-folder")?.innerText };
+  `);
+  assert.deepEqual(firstDownload, { label: "Auto-download", existing: true, open: true, shown: FOLDER + "/Studio downloads/First" });
+  autoItems.push({ id: "art-future", title: "Later report", kind: "report", lifecycle: "ready" });
+  const nextDownload = await inObsidian(`
+    const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
+    const openDialog = () => {
+      view.querySelector(".extendlm-auto-download").click();
+      return wait(() => q(".modal").find((m) => m.querySelector(".modal-title")?.innerText === "Auto-download"));
+    };
+    await plugin.syncStudioDownloads();
+    await plugin.syncStudioDownloads();
+    const files = (folder) => app.vault.getFolderByPath(FOLDER + "/Studio downloads/" + folder).children.map((file) => file.name).sort();
+    const first = files("First");
+    await app.vault.createFolder(FOLDER + "/Studio downloads/Second");
+    let modal = await openDialog();
+    const input = modal.querySelector("input");
+    const current = input.value;
+    input.value = FOLDER + "/Studio downloads/Second";
+    input.dispatchEvent(new Event("input"));
+    modal.querySelector("button.mod-cta").click();
+    await wait(() => files("Second").length === first.length);
+    modal = await openDialog();
+    const changed = modal.querySelector("input").value;
+    [...modal.querySelectorAll("button")].find((button) => button.innerText === "Turn off").click();
+    await wait(() => plugin.studioDownloadFolder() === null);
+    view.querySelector('[data-tab="chat"]').click();
+    return { first, kept: files("First"), second: files("Second"), current, changed, off: plugin.studioDownloadFolder() === null };
+  `);
+  assert.equal(nextDownload.first.length, 3);
+  assert.ok(nextDownload.first.includes("Existing audio.m4a") && nextDownload.first.includes("Later report.md"));
+  assert.deepEqual(nextDownload.kept, nextDownload.first);
+  assert.deepEqual(nextDownload.second, nextDownload.first);
+  assert.equal(nextDownload.current, FOLDER + "/Studio downloads/First");
+  assert.equal(nextDownload.changed, FOLDER + "/Studio downloads/Second");
+  assert.equal(nextDownload.off, true);
+  autoItems.splice(-2);
+  step("Studio auto-download gets existing and future items once and can change folders or stop");
+
   // The dialog's options as ExtendLM publishes them. The plugin asked for the file when it started; here the
   // server gets one with a format and an option this plugin version has no texts for.
   const readsAtStart = server.state.studioConfigReads;
@@ -1323,6 +1378,8 @@ try {
   const webSource = { id: "src-web", title: "Web page", content: "# Web page\n\nText from the web.", url: "https://example.com/page" };
   journal().push(webSource);
   const sourceRow = await inObsidian(`
+    // Sources tests below use visible button labels. A fresh vault starts with an icon-only sidebar.
+    app.workspace.rightSplit.setSize(420);
     const view = app.workspace.getLeavesOfType("extendlm-chat")[0].view.contentEl;
     view.querySelector('[data-tab="sources"]').click();
     (await wait(() => view.querySelector('.extendlm-list-search [aria-label="Refresh"]'))).click();

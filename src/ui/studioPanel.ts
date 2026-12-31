@@ -104,7 +104,8 @@ export class StudioPanel {
 
   /** The saved file of an item, when it was saved from here and is still in the vault. */
   private savedFile(artifact: Artifact): TFile | null {
-    const path = this.plugin.tracker.jobFor(artifact.id)?.path;
+    const notebook = this.plugin.settings.notebook;
+    const path = notebook && this.plugin.tracker.savedPath(notebook, artifact.id);
     const file = path ? this.plugin.app.vault.getAbstractFileByPath(path) : null;
     return file instanceof TFile ? file : null;
   }
@@ -139,6 +140,30 @@ export class StudioPanel {
     return this.savedFile(artifact);
   }
 
+  /** Keep both downloads together. Auto-download is available before the first item is ready. */
+  private renderDownloads(parent: HTMLElement, artifacts?: Artifact[]): void {
+    const actions = parent.createDiv({ cls: "extendlm-studio-downloads" });
+    if (artifacts) {
+      const several = actions.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("studio_save_many_tip") } });
+      setIcon(several.createSpan({ cls: "extendlm-button-icon" }), "download");
+      several.createSpan({ cls: "extendlm-download-label", text: t("save_many_button") });
+      several.addEventListener("click", () => void this.plugin.saveArtifacts(artifacts, { type: this.view.type, order: this.view.order }));
+    }
+
+    const folder = this.plugin.studioDownloadFolder();
+    const auto = actions.createEl("button", { cls: "extendlm-small-button extendlm-auto-download", attr: { "aria-haspopup": "dialog" } });
+    auto.disabled = !this.plugin.settings.notebook;
+    auto.toggleClass("is-active", folder !== null);
+    setIcon(auto.createSpan({ cls: "extendlm-button-icon" }), "folder-down");
+    auto.createSpan({ cls: "extendlm-download-label", text: t("studio_auto") });
+    if (folder !== null) {
+      const path = folder || t("studio_vault_root");
+      auto.createSpan({ cls: "extendlm-auto-folder", text: path });
+      auto.setAttribute("aria-label", t("studio_auto_current", { folder: path }));
+    }
+    auto.addEventListener("click", () => void this.plugin.configureStudioDownloads().catch((error: unknown) => this.plugin.report(error)));
+  }
+
   private render(): void {
     const el = this.el;
     const typedIn = this.searchEl;
@@ -162,19 +187,18 @@ export class StudioPanel {
       button.addEventListener("click", () => this.plugin.openGenerate(info.kind));
     }
 
-    const body = el.createDiv({ cls: "extendlm-pane-body" });
-    if (this.loading) {
-      renderListLoading(body, t("studio_loading"));
-      return;
-    }
-    if (this.problem) {
-      body.createDiv({ cls: "extendlm-problem", text: describeError(this.problem) });
-      const help = errorHelp(this.problem);
-      if (help) body.createDiv({ cls: "extendlm-muted", text: help });
-      return;
-    }
-    if (!this.artifacts || this.artifacts.length === 0) {
-      body.createDiv({ cls: "extendlm-muted", text: t("studio_empty") });
+    if (this.loading || this.problem || !this.artifacts?.length) {
+      this.renderDownloads(el);
+      const body = el.createDiv({ cls: "extendlm-pane-body" });
+      if (this.loading) {
+        renderListLoading(body, t("studio_loading"));
+      } else if (this.problem) {
+        body.createDiv({ cls: "extendlm-problem", text: describeError(this.problem) });
+        const help = errorHelp(this.problem);
+        if (help) body.createDiv({ cls: "extendlm-muted", text: help });
+      } else {
+        body.createDiv({ cls: "extendlm-muted", text: t("studio_empty") });
+      }
       return;
     }
     // The list can be searched, narrowed to one type of item and sorted. Only types the notebook has are
@@ -185,13 +209,11 @@ export class StudioPanel {
     if (!types.has(view.type)) view.type = "";
     const orders = ordersFor(artifacts.map(listedArtifact));
     view.order = orderIn(this.plugin.settings.studioOrder, orders);
-    const controls = el.createDiv({ cls: "extendlm-list-controls" });
+    const controls = el.createDiv({ cls: "extendlm-list-controls extendlm-studio-filter" });
     const top = controls.createDiv({ cls: "extendlm-list-search" });
-    top.createSpan({ cls: "extendlm-section-label", text: t("studio_items_label") });
     this.searchEl = renderSearch(top, view, () => this.renderRows());
     keepTyping(typedIn, this.searchEl);
-    const row = controls.createDiv({ cls: "extendlm-list-row extendlm-studio-filter" });
-    renderTypeAndOrder(row, {
+    renderTypeAndOrder(top, {
       view,
       total: artifacts.length,
       types,
@@ -206,15 +228,8 @@ export class StudioPanel {
         this.renderRows();
       },
     });
-    // Several items at once: a dialog lists them, to tick and save into one folder. It starts with the type
-    // and the order of this list.
-    const several = row.createEl("button", { cls: "extendlm-small-button", attr: { "aria-label": t("studio_save_many_tip") } });
-    setIcon(several.createSpan({ cls: "extendlm-button-icon" }), "download");
-    several.createSpan({ text: t("save_many_button") });
-    several.addEventListener("click", () => void this.plugin.saveArtifacts(artifacts, { type: view.type, order: view.order }));
-    // The controls stand above the list, which scrolls by itself.
-    el.insertBefore(controls, body);
-    this.bodyEl = body;
+    this.renderDownloads(controls, artifacts);
+    this.bodyEl = el.createDiv({ cls: "extendlm-pane-body" });
     this.renderRows();
   }
 

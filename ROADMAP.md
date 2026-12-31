@@ -7,11 +7,12 @@ The order below is a proposal. Each item describes work in the Obsidian plugin. 
 - [x] Import selected notebook notes into a vault folder as linked Markdown files.
 - [x] Review changes to linked note content in both directions. Skip conflicts by default, keep backups and leave deletions alone.
 - [x] Preview cited passages and their vault paths when available. Link matching vault files in inserted and saved answers.
-- [x] Convert current and older NotebookLM mind maps into editable Obsidian Canvas files.
-- [x] Restore the latest conversation from NotebookLM, continue it from the sidebar, and save a conversation as Markdown.
+- [x] Convert current and older Gemini Notebook mind maps into editable Obsidian Canvas files.
+- [x] Resume the latest Gemini Notebook conversation in the sidebar and save it as Markdown.
 - [x] Save a whole notebook into the vault as a folder of notes, with the layout and re-save rules of the extension's Obsidian export.
 - [x] Optionally send new files from watched folders once and append new turns to the last saved chat.
 - [x] Remember the automatic save switch and destination folder for each of the eight Studio formats.
+- [x] Auto-download existing and future Studio items to a chosen folder per notebook, checking every 15 minutes.
 - [x] Offer immersive audio overviews and show usage limits and reset times when available.
 
 ## Next up
@@ -27,7 +28,7 @@ The order below is a proposal. Each item describes work in the Obsidian plugin. 
   | Comics | Markdown script alongside the existing PDF download |
 
 - [ ] **Studio context.** Review new and edited attachments before generation. Use the same source replacement confirmation as chat.
-- [ ] **Downloads.** Detect new artifacts after a chat response, track jobs started elsewhere and optionally embed downloaded files in the originating note. Offer manual downloads and a configurable check interval.
+- [ ] **Downloads.** Detect new artifacts immediately after a chat response, optionally embed downloaded files in the originating note and offer a configurable check interval.
 - [ ] **Sources.** Rename and remove individual sources with deletion confirmation, check freshness and refresh eligible sources. Preview duplicate groups before cleanup, merge ordered sources and copy or move items between notebooks.
 - [ ] **Links.** Extract web and YouTube links from a note. Review the selection, duplicates and available capacity before sending. Support Google Drive files with the required file details. PowerPoint source uploads depend on server support.
 

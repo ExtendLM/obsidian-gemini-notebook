@@ -1,6 +1,6 @@
 # Gemini Notebook (NotebookLM)
 
-Use Google NotebookLM in Obsidian’s right sidebar. Select two papers, ask “Where do these studies disagree?”
+Use Gemini Notebook in Obsidian’s right sidebar. Select two papers, ask “Where do these studies disagree?”
 and click a citation to read the passage behind the answer. Insert the answer into your note or save the
 whole conversation as Markdown.
 
@@ -14,13 +14,15 @@ whole conversation as Markdown.
 - **[Notebooks and sources](#sources-and-notes)** — Switch Google accounts, create notebooks and choose which
   sources Chat and Studio use. Send a selection, a note, multiple files or a folder from your vault.
 - **[Chat with citations](#chat)** — Type `@` to attach files or include the open note. Continue your latest
-  NotebookLM conversation and save answers with links back to matching vault files.
+  Gemini Notebook conversation and save answers with links back to matching vault files.
 - **[Two-way note sync](#syncing-notes)** — Link notebook notes to Markdown files. Review edits in either
   direction, compare conflicting versions and keep backups.
 - **Optional auto-sync** — Send new files from [watched folders](#sources-and-notes) once. Separately, append
   new questions and answers from the same conversation to your [last saved chat](#chat) every 15 minutes.
 - **[Studio generation](#studio)** — Create audio and video overviews, reports, quizzes, flashcards, mind maps,
   slide decks and infographics. Each format remembers whether to save automatically and which folder to use.
+- **[Studio auto-download](#studio)** — Pick a vault folder for a notebook’s existing and future Studio items,
+  including ones you create in the browser.
 - **[Editable mind maps](#studio)** — Turn a map into an Obsidian Canvas with one card per topic, or save it
   as a Markdown outline with a Mermaid diagram for maps of up to 400 topics.
 - **[Notebook export](#save-a-notebook)** — Save sources, notes, Studio items, media and the latest chat in
@@ -155,6 +157,15 @@ then use **Sources**, **Chat** or **Studio**. In a narrow sidebar, hover over an
 
 ### Studio
 
+- **Auto-download a notebook’s Studio items.** In **Studio**, click **Auto-download**, choose an existing
+  vault folder or type a new one, then click **Save and check now**. Leave the field blank for the vault root.
+  - The plugin downloads all ready items it can export, regardless of your search or filters. It checks again
+    on startup, at sign-in and every 15 minutes while Obsidian is running. Keep the browser extension connected.
+    Each notebook has its own setting and keeps syncing when you switch notebooks. Chat auto-sync can stay off.
+  - Open **Auto-download** again to see the folder, check now, change the destination or **Turn off**.
+    Switching folders downloads the items to the new folder and leaves the original files in place.
+    The plugin skips copies it already tracks in the destination and never overwrites an existing file.
+  - If you also use **Save to folder** for an immediate copy in a different folder, you’ll have a copy in each.
 - **Generate Studio items.** Choose the item type in the Studio tab or switch it inside the dialog.
   The options scroll while the **Generate** button stays visible.
   - **Choose sources** shows how many sources the item will use. **Instructions** are required for reports
@@ -165,7 +176,7 @@ then use **Sources**, **Chat** or **Studio**. In a narrow sidebar, hover over an
   - The status line counts pending items. The plugin checks them every 30 seconds. To check immediately,
     run **Check Studio items that are being made** from the command palette.
   - **Save to folder** is on by default. Each item type remembers its own switch and folder. Turn it off to
-    keep the result in Studio and use **Save to vault** later if you want a local copy. Turning it back on
+    skip the immediate save and use **Save to vault** later if you want a local copy. Turning it back on
     restores your folder. With saving on, a blank folder means the vault root.
   - Each item keeps the choice you made when you clicked **Generate**, even if you change the switch or
     restart Obsidian before the item is ready.
@@ -245,7 +256,7 @@ A whole notebook saved into the vault, with its index note open:
       open, make sure you are signed in to both ExtendLM and Gemini Notebook, and reload the page.
 
    The [setup guide](https://extendlm.com/support/mcp) covers the same steps in more detail.
-3. In Obsidian, open **Settings → Gemini Notebook (NotebookLM)** and select **Sign in**. Your browser
+3. In Obsidian, open **Settings → Gemini Notebook** and select **Sign in**. Your browser
    opens a page that asks you to approve access. If a different browser opens, select **Copy link** and open the
    link in the browser that has ExtendLM.
 4. Select **Choose** next to **Notebook**, or run **Choose notebook** from the command palette.
@@ -271,7 +282,7 @@ An interrupted batch leaves completed changes in place. Run sync again to review
 
 ## Settings
 
-Open **Settings → Gemini Notebook (NotebookLM)** or select the gear at the top right of the sidebar.
+Open **Settings → Gemini Notebook** or select the gear at the top right of the sidebar.
 
 | Setting | What it does |
 |---|---|
@@ -307,7 +318,7 @@ Turn on **Auto sync** in **Import folder** or when saving an entire chat. The tw
 | Send selection to notebook as a note | Sends the selected text as its own note. |
 | Choose notebook | Picks a notebook of the Google account in use, or makes a new one. |
 | Generate a Studio item | Opens the dialog for making an audio overview, a report, a mind map and so on. |
-| Check Studio items that are being made | Checks pending items now. Only items started with **Save to folder** enabled are saved automatically. |
+| Check Studio items that are being made | Checks pending items now and saves those started with **Save to folder** enabled. Studio auto-download runs separately. |
 | Check connection | Tells you whether the extension in your browser is reachable. |
 | Sign in / Sign out | Connects or disconnects this vault. |
 
@@ -335,9 +346,10 @@ Files you save in Obsidian stay in your vault, and items you add to Gemini Noteb
   back the same way, as do notes you import or compare during sync, mind maps you convert to Canvas, the
   conversation you restore from Gemini Notebook, and a notebook's sources, notes and chat when you save the
   whole notebook.
-- **When.** Your notes, files and questions are sent when you use a command, a menu action or the sidebar. Two
-  things run by themselves, and only after you turned them on: a folder you import with auto sync sends its new
-  files to the notebook you imported it into, and auto sync reads the conversation of the chat every 15 minutes.
+- **When.** Your notes, files and questions are sent when you use a command, a menu action or the sidebar.
+  If enabled, watched folders send new files to the chosen notebook and chat auto-sync reads your conversation
+  every 15 minutes. Studio auto-download checks the notebooks you enable and downloads ready items when you
+  save the setting, on startup, at sign-in and every 15 minutes.
   Selecting a notebook reads its latest conversation. In the background the plugin asks the server three things,
   without sending any content: which Google accounts your browser has (when the sidebar opens), whether the
   extension is connected (once a minute while the sidebar is open), and whether Studio items you started are ready
@@ -357,7 +369,7 @@ Files you save in Obsidian stay in your vault, and items you add to Gemini Noteb
   the browser's answer, and stops as soon as it arrives or you cancel.
 - **Local storage.** Obsidian’s secret storage holds sign-in tokens. The plugin’s `data.json` in your vault
   records your settings, notebook choices, linked file paths and IDs, content hashes, source selections,
-  sync and export progress, and Studio jobs. With **Keep the chat between sessions** enabled, it also stores
+  sync and export progress, Studio jobs and auto-download destinations and file paths. With **Keep the chat between sessions** enabled, it also stores
   recent questions, answers, quotes and citation IDs as plain text. **New chat** clears the current conversation.
   Turning the setting off clears saved sidebar chats.
 - **Files outside the vault.** **Download as Markdown** uses Obsidian’s download dialog to save a source
@@ -378,6 +390,6 @@ npm run lint    # Obsidian's lint rules
 
 ## Notes
 
-ExtendLM is not affiliated with Google or with Obsidian. Gemini and NotebookLM are trademarks of Google LLC.
+ExtendLM is not affiliated with Google or Obsidian. Gemini is a trademark of Google LLC.
 
 Released under the [MIT license](LICENSE).

@@ -25,6 +25,7 @@ import { noteFiles } from "./obsidian/noteFiles";
 import { SecretSessionStore } from "./obsidian/secretStore";
 import { DEFAULT_SETTINGS, MAX_SAVED_TURNS, notebookLabel, readSettings, type PluginSettings, type SavedChat, type SavedNotebook, type SavedTurn, type SyncedChatNote } from "./settings";
 import { StudioTracker, type StudioJob, type VaultFiles, safeFileName } from "./studio";
+import { renameDownloads, type StudioDownload } from "./studioDownloads";
 import { offAfterChoice, sameIds, sourceSelection } from "./sourceSelection";
 import type { StudioConfig, StudioKind, StudioLanguage } from "./studioConfig";
 import { afterStudioConfigRead, isStudioConfigDue, readStudioConfig, savedStudioConfig, studioConfigUrl } from "./studioConfigLoader";
@@ -154,6 +155,7 @@ export default class ExtendLMPlugin extends Plugin {
   private linkedNotes!: LinkedNotes;
   private notesBusy = false;
   private studioSaveBusy = false;
+  private unloaded = false;
   private chatSyncing: Promise<void> | null = null;
   /** Account number → what its plan allows, as last read. */
   private limitsCache = new Map<string, { at: number; limits: NotebookLimits }>();
@@ -195,6 +197,7 @@ export default class ExtendLMPlugin extends Plugin {
       () => this.saveSettings(),
       (job) => this.target(job),
       (job) => this.studioJobChanged(job),
+      this.settings.studioDownloads,
     );
     // A row shows that its item is being saved; nothing has to be read again for that.
     this.tracker.savingChanged = () => this.refreshViews();
@@ -207,10 +210,18 @@ export default class ExtendLMPlugin extends Plugin {
     this.addCommands();
     this.addMenus();
     this.register(() => this.notebookSave?.abort());
+    this.register(() => {
+      this.unloaded = true;
+      this.tracker.stopDownloads();
+    });
 
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         let changed = this.sync.renamed(oldPath, file.path);
+        if (renameDownloads(this.settings.studioDownloads, oldPath, file.path)) {
+          changed = true;
+          this.refreshViews();
+        }
         // The chat note that is kept in sync is still that note after it was moved or renamed.
         const chatNote = this.settings.chatNote;
         if (chatNote?.path === oldPath) {
@@ -236,8 +247,11 @@ export default class ExtendLMPlugin extends Plugin {
     );
     // Studio items that were started keep being looked at, also after a restart.
     this.registerInterval(window.setInterval(() => void this.checkStudio(true), STUDIO_POLL_MS));
-    // The chat follows Gemini Notebook: the sidebar's conversation and the chat note that was saved last.
-    this.registerInterval(window.setInterval(() => void this.syncChat(), CHAT_SYNC_MS));
+    // Chat sync and Studio downloads share a timer. Each has its own opt-in.
+    this.registerInterval(window.setInterval(() => {
+      void this.syncChat();
+      void this.syncStudioDownloads();
+    }, CHAT_SYNC_MS));
     // The watched folders are looked at when something happened in one, or while a new file is still being written.
     this.registerInterval(
       window.setInterval(() => {
@@ -246,6 +260,7 @@ export default class ExtendLMPlugin extends Plugin {
     );
     this.app.workspace.onLayoutReady(() => {
       void this.checkStudio(true);
+      void this.syncStudioDownloads();
       this.refreshStudioConfig();
       // What is added to a watched folder is looked at soon. Registered once Obsidian has listed the vault:
       // while it starts, every file counts as created.
@@ -396,6 +411,7 @@ export default class ExtendLMPlugin extends Plugin {
 
   /** A revoked session must hide the notebook and tabs just like a manual sign-out. */
   private showSignedOut(): void {
+    this.tracker.stopDownloads();
     this.accountsCache = null;
     this.sourcesCache = null;
     this.notebooksCache.clear();
@@ -445,6 +461,7 @@ export default class ExtendLMPlugin extends Plugin {
             new Notice(t("sign_in_done"));
             this.refreshViews();
             void this.checkStatus();
+            void this.syncStudioDownloads();
           }
           resolve(session !== null);
         },
@@ -453,6 +470,7 @@ export default class ExtendLMPlugin extends Plugin {
   }
 
   async signOut(): Promise<void> {
+    this.tracker.stopDownloads();
     await this.session.signOut();
     this.showSignedOut();
     new Notice(t("sign_out_done"));
@@ -1979,6 +1997,67 @@ export default class ExtendLMPlugin extends Plugin {
     return this.withAccess(async () => this.api.artifacts(await this.target(notebook)));
   }
 
+  /** The selected notebook's destination. Empty is the vault root, null means off. */
+  studioDownloadFolder(): string | null {
+    const notebook = this.settings.notebook;
+    const entry = notebook && this.tracker.downloadFor(notebook);
+    return entry?.enabled ? entry.folder : null;
+  }
+
+  async configureStudioDownloads(): Promise<void> {
+    const notebook = this.settings.notebook;
+    if (!notebook) return;
+    const current = this.tracker.downloadFor(notebook);
+    const note = t("studio_auto_desc", { notebook: notebookLabel(notebook, t("notebook_untitled")) });
+    const choice = await chooseFolder(this.app, {
+      title: t("studio_auto"),
+      note: current?.enabled ? note + " " + t("studio_auto_current", { folder: current.folder || t("studio_vault_root") }) : note,
+      folder: current?.folder ?? this.studioFolder(),
+      folderDesc: t("studio_auto_folder"),
+      saveLabel: t("studio_auto_save"),
+      stopLabel: current?.enabled ? t("studio_auto_off") : undefined,
+    });
+    if (!choice || this.unloaded) return;
+    const folder = choice.folder ? normalizePath(choice.folder) : "";
+    if (!choice.stop && folder) {
+      if (this.app.vault.getFileByPath(folder)) {
+        new Notice(t("notes_bad_folder"));
+        return;
+      }
+      await this.vaultFiles().ensureFolder(folder);
+    }
+    const entry = current ?? { notebookId: notebook.id, authUserId: notebook.authUserId, folder, enabled: false, paths: {} };
+    if (!current) this.settings.studioDownloads.push(entry);
+    if (choice.stop || folder !== entry.folder) this.tracker.stopDownloads(entry);
+    entry.enabled = !choice.stop;
+    entry.folder = folder;
+    await this.saveSettings();
+    this.refreshViews();
+    if (entry.enabled) await this.syncStudioDownloads(entry);
+  }
+
+  /** Catch up at startup and every 15 minutes, even when a different notebook is open. */
+  async syncStudioDownloads(asked?: StudioDownload): Promise<void> {
+    for (const entry of asked ? [asked] : this.settings.studioDownloads) {
+      if (this.unloaded || !this.session.isSignedIn()) return;
+      if (!entry.enabled) continue;
+      try {
+        const result = await this.tracker.downloadAll(entry);
+        if (!result) continue;
+        const selected = this.settings.notebook;
+        if (result.saved && selected && this.tracker.downloadFor(selected) === entry) this.refreshViews("studio");
+        if (asked) {
+          const lines = [tCount("studio_saved_many", result.saved, { folder: entry.folder || t("studio_vault_root") })];
+          if (result.failed) lines.push(tCount("notebook_save_failed", result.failed));
+          new Notice(lines.join("\n"), SUMMARY_NOTICE_MS);
+        }
+      } catch (error) {
+        if (asked) this.report(error);
+        else this.noteProblem(error);
+      }
+    }
+  }
+
   async saveCanvas(artifact?: Artifact): Promise<void> {
     const notebook = await this.currentNotebook();
     let map: { id: string; title: string } | null | undefined = artifact;
@@ -2025,9 +2104,10 @@ export default class ExtendLMPlugin extends Plugin {
       this.settings.outputLanguage = choice.language;
       await this.saveSettings();
     }
-    const message = choice.folder === null
+    const folder = choice.folder ?? this.studioDownloadFolder();
+    const message = folder === null
       ? t("studio_started_no_save", { title })
-      : t("studio_started", { title, folder: choice.folder || t("studio_vault_root") });
+      : t("studio_started", { title, folder: folder || t("studio_vault_root") });
     new Notice(message, SUMMARY_NOTICE_MS);
     this.refreshViews("studio");
   }
@@ -2040,7 +2120,7 @@ export default class ExtendLMPlugin extends Plugin {
   async saveArtifact(artifact: Artifact, copy = false): Promise<string | null> {
     const notebook = await this.currentNotebook();
     // Another copy of an item that is saved already goes wherever the user says, this once.
-    const savedAt = this.tracker.jobFor(artifact.id)?.path;
+    const savedAt = this.tracker.savedPath(notebook, artifact.id);
     const folder = copy
       ? ((
           await chooseFolder(this.app, {
@@ -2092,10 +2172,7 @@ export default class ExtendLMPlugin extends Plugin {
     try {
       const notebook = await this.currentNotebook();
       const name = notebookLabel(notebook, t("notebook_untitled"));
-      const inVault = (artifact: Artifact): boolean => {
-        const path = this.tracker.jobFor(artifact.id)?.path;
-        return path !== undefined && this.app.vault.getFileByPath(path) !== null;
-      };
+      const inVault = (artifact: Artifact): boolean => this.tracker.savedPath(notebook, artifact.id) !== undefined;
       const items = ready.map((artifact) => ({
         id: artifact.id,
         title: artifact.title || kindLabel(artifact.kind),

@@ -212,7 +212,10 @@ export class GenerateModal extends Modal {
     new FolderSuggest(this.app, field.inputEl);
     const show = (): void => {
       field.setDisabled(!save.enabled);
-      row.setDesc(save.enabled ? t("generate_folder_desc") + " " + t("folder_hint") : t("generate_folder_off"));
+      const auto = this.plugin.studioDownloadFolder();
+      const hint = save.enabled ? t("generate_folder_desc") + " " + t("folder_hint") : "";
+      const autoHint = auto === null ? "" : t("studio_auto_current", { folder: auto || t("studio_vault_root") });
+      row.setDesc([hint, autoHint].filter(Boolean).join(" ") || t("generate_folder_off"));
     };
     row.addToggle((toggle) =>
       toggle.setTooltip(t("generate_folder")).setValue(save.enabled).onChange((enabled) => {

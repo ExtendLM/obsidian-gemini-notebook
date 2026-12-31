@@ -1,10 +1,10 @@
 import { normalizePath, type Vault } from "obsidian";
 
 import { staleNote, type NoteFiles } from "../linkedNotes";
+import { validFolder } from "../savedFolder";
 import { freePath, safeFileName } from "../studio";
 
-export const validFolder = (folder: string): boolean =>
-  !folder || folder.split("/").every((part) => !!part.trim() && !part.trim().startsWith(".") && !/[\\:*?"<>|]/.test(part));
+export { validFolder };
 
 export const noteFiles = (vault: Vault): NoteFiles => ({
   async read(path) {

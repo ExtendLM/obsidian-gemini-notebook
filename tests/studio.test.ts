@@ -1,13 +1,14 @@
 // Against the fake server: new notebooks, files as sources, questions limited to chosen sources, and Studio
 // items from start to the file in the vault.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ExtendLMApi, NotebookTarget } from "../src/mcp/api";
 import { McpError } from "../src/mcp/errors";
 import { mindMapToCanvas, mindMapToMarkdown, readMindMap } from "../src/mindMap";
 import { readSettings } from "../src/settings";
 import { safeFileName, StudioTracker, type StudioJob, type VaultFiles } from "../src/studio";
+import { readStudioDownloads, renameDownloads, type StudioDownload } from "../src/studioDownloads";
 import { missingText, optionDefault, optionValues, requestOptions, shownOptions, STUDIO_KINDS, STUDIO_SAVE_FORMATS } from "../src/studioKinds";
 import { NoteSync, type SentMap } from "../src/sync";
 import { startFakeServer, type FakeServer } from "./fakeServer.mjs";
@@ -40,6 +41,7 @@ let vault: MemoryVault;
 let jobs: StudioJob[];
 let changes: string[];
 let tracker: StudioTracker;
+let downloads: StudioDownload[];
 
 const bytes = (text: string): ArrayBuffer => new TextEncoder().encode(text).buffer;
 const sourcesOf = (index: number): { id: string; title: string }[] => server.state.notebooks["0"][index].sources;
@@ -50,7 +52,8 @@ beforeEach(async () => {
   vault = new MemoryVault();
   jobs = [];
   changes = [];
-  tracker = new StudioTracker(api, jobs, vault, async () => undefined, async (job) => ({ ...research, notebookId: job.notebookId, authUserId: job.authUserId }), (job) => changes.push(job.status + ":" + (job.path ?? job.error ?? "")));
+  downloads = [];
+  tracker = new StudioTracker(api, jobs, vault, async () => undefined, async (job) => ({ ...research, notebookId: job.notebookId, authUserId: job.authUserId }), (job) => changes.push(job.status + ":" + (job.path ?? job.error ?? "")), downloads);
 });
 
 afterEach(async () => {
@@ -155,6 +158,116 @@ describe("questions limited to chosen sources", () => {
     expect(answer.citations[0]?.sourceIds).toEqual([added.sourceId]);
     await api.ask(research, "All of them?", undefined);
     expect(server.state.questions[1].source_ids).toBeNull();
+  });
+});
+
+describe("Studio auto-download", () => {
+  const notebook = { id: research.notebookId, authUserId: research.authUserId };
+  const enable = (folder = "Studio"): StudioDownload => {
+    const entry = { notebookId: notebook.id, authUserId: notebook.authUserId, folder, enabled: true, paths: {} };
+    downloads.push(entry);
+    return entry;
+  };
+
+  it("is opt-in, scoped to a notebook and account, and ignores invalid settings", async () => {
+    expect(readSettings(null).studioDownloads).toEqual([]);
+    const entry = enable();
+    expect(tracker.downloadFor(notebook)).toBe(entry);
+    expect(tracker.downloadFor({ ...notebook, authUserId: "1" })).toBeUndefined();
+    expect(tracker.downloadFor({ ...notebook, id: "another" })).toBeUndefined();
+    expect(readStudioDownloads([null, {}, { ...entry, folder: "../bad" }, { ...entry, enabled: "yes" }, entry])).toEqual([{ ...entry, enabled: false }]);
+    entry.enabled = false;
+    await tracker.downloadAll(entry);
+    expect(server.state.requests.some((request) => request.name === "list_notebook_artifacts")).toBe(false);
+  });
+
+  it("gets ready items across pages, keeps edits and catches new items on later scans", async () => {
+    const entry = enable();
+    server.state.pageSize = 2;
+    const artifacts = server.state.notebooks["0"][0].artifacts;
+    const report = { id: "r", title: "Report", kind: "report", lifecycle: "ready" };
+    const later = { ...report, id: "next", lifecycle: "review" };
+    artifacts.push(report, later, { ...report, id: "failed", lifecycle: "failed" }, { ...report, id: "unsupported", kind: "other" });
+    vault.texts.set("Studio/Report.md", "unrelated");
+    const first = tracker.downloadAll(entry);
+    expect(await tracker.downloadAll(entry)).toBeUndefined();
+    expect(await first).toEqual({ saved: 2, failed: 0 });
+    expect(vault.binaries.has("Studio/Deep dive.m4a")).toBe(true);
+    expect(tracker.savedPath(notebook, "r")).toBe("Studio/Report 2.md");
+    vault.texts.set("Studio/Report 2.md", "my edits");
+    later.lifecycle = "ready";
+    expect(await tracker.downloadAll(entry)).toEqual({ saved: 1, failed: 0 });
+    expect(vault.texts.get("Studio/Report.md")).toBe("unrelated");
+    expect(vault.texts.get("Studio/Report 2.md")).toBe("my edits");
+    expect(tracker.savedPath(notebook, "next")).toBe("Studio/Report 3.md");
+    expect(await tracker.downloadAll(entry)).toEqual({ saved: 0, failed: 0 });
+    expect(jobs).toHaveLength(0);
+  });
+
+  it("remembers more than 100 files across restarts, changing folders and returning to the root", async () => {
+    const entry = enable("");
+    const items = Array.from({ length: 105 }, (_, i) => ({ id: String(i), title: "File " + i, kind: "report", lifecycle: "ready" as const }));
+    vi.spyOn(api, "artifacts").mockResolvedValue(items);
+    const write = vi.spyOn(api, "exportArtifact").mockResolvedValue({ bytes: bytes("text"), mimeType: "text/markdown", filename: "file.md" });
+    expect((await tracker.downloadAll(entry))?.saved).toBe(105);
+    const [restored] = readSettings({ studioDownloads: structuredClone(downloads) }).studioDownloads;
+    expect((await tracker.downloadAll(restored))?.saved).toBe(0);
+    restored.folder = "Other/Nested";
+    expect((await tracker.downloadAll(restored))?.saved).toBe(105);
+    expect(renameDownloads([restored], "Other", "Moved")).toBe(true);
+    expect(restored.folder).toBe("Moved/Nested");
+    expect(restored.paths["1"]).toEqual(["Moved/Nested/File 1.md", "File 1.md"]);
+    restored.folder = "";
+    expect((await tracker.downloadAll(restored))?.saved).toBe(0);
+    expect(write).toHaveBeenCalledTimes(210);
+  });
+
+  it("respects pending jobs and reuses local saves to the destination", async () => {
+    const entry = enable();
+    const job = await tracker.track(research, "art-audio", "audio", "Deep dive", "Studio");
+    expect((await tracker.downloadAll(entry))?.saved).toBe(0);
+    expect(await tracker.check()).toBe(0);
+    expect(job.path).toBe("Studio/Deep dive.m4a");
+    await tracker.save(research, { id: "art-audio", title: "Copy", kind: "audio" }, "Manual");
+    expect((await tracker.downloadAll(entry))?.saved).toBe(0);
+    entry.folder = "Elsewhere";
+    expect((await tracker.downloadAll(entry))?.saved).toBe(1);
+    expect(job.path).toBe("Manual/Copy.m4a");
+    expect(job.folder).toBe("Studio");
+    expect(tracker.savedPath(notebook, job.artifactId)).toBe(job.path);
+  });
+
+  it("includes ready jobs with immediate saving off and recognizes files saved before opting in", async () => {
+    const job = await tracker.track(research, "art-audio", "audio", "Deep dive", null);
+    await tracker.check();
+    expect(job.status).toBe("ready");
+    const report = { id: "existing", title: "Existing", kind: "report", lifecycle: "ready" };
+    server.state.notebooks["0"][0].artifacts.push(report);
+    await tracker.track(research, report.id, report.kind, report.title, "Studio");
+    await tracker.check();
+    const entry = enable();
+    expect(await tracker.downloadAll(entry)).toEqual({ saved: 1, failed: 0 });
+    expect(job).toMatchObject({ status: "ready", folder: null });
+    expect(tracker.savedPath(notebook, job.artifactId)).toBe("Studio/Deep dive.m4a");
+    expect(entry.paths.existing).toEqual(["Studio/Existing.md"]);
+    expect([...vault.texts.keys()]).toEqual(["Studio/Existing.md"]);
+  });
+
+  it("retries individual failures and stops a download before writing on disable", async () => {
+    const entry = enable();
+    server.state.notebooks["0"][0].artifacts.push({ id: "r", title: "Other", kind: "report", lifecycle: "ready" });
+    vi.spyOn(vault, "writeBinary").mockRejectedValueOnce(new Error("Cannot write file"));
+    expect(await tracker.downloadAll(entry)).toEqual({ saved: 1, failed: 1 });
+    expect(await tracker.downloadAll(entry)).toEqual({ saved: 1, failed: 0 });
+    entry.folder = "Stopped";
+    vi.spyOn(api, "exportArtifact").mockImplementationOnce(async () => {
+      tracker.stopDownloads(entry);
+      entry.enabled = false;
+      return { bytes: bytes("cancelled"), mimeType: "audio/mp4", filename: "file.m4a" };
+    });
+    expect(await tracker.downloadAll(entry)).toBeUndefined();
+    expect(vault.folders.has("Stopped")).toBe(false);
+    expect(tracker.isSaving("art-audio")).toBe(false);
   });
 });
 

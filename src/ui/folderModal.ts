@@ -9,6 +9,8 @@ export interface FolderChoice {
   folder: string;
   /** Save later ones there without asking. */
   remember: boolean;
+  /** Stop saving to the current folder, ignoring edits to the field. */
+  stop?: boolean;
 }
 
 interface FolderPrompt {
@@ -18,6 +20,8 @@ interface FolderPrompt {
   /** The folder the field starts with. */
   folder: string;
   folderDesc: string;
+  saveLabel?: string;
+  stopLabel?: string;
   /** What remembering the folder does; without it the dialog has no such switch (a one-off choice). */
   rememberDesc?: string;
   /** The folder the field starts with is a remembered one: the switch starts on. */
@@ -59,10 +63,10 @@ class FolderModal extends Modal {
         .addToggle((toggle) => toggle.setValue(this.remember).onChange((value) => (this.remember = value)));
     }
     this.prompt.more?.(this.contentEl);
-    new Setting(this.contentEl)
+    const buttons = new Setting(this.contentEl)
       .addButton((button) =>
         button
-          .setButtonText(t("common_save"))
+          .setButtonText(this.prompt.saveLabel ?? t("common_save"))
           .setCta()
           .then((save) => window.setTimeout(() => save.buttonEl.focus(), 0))
           .onClick(() => {
@@ -74,8 +78,16 @@ class FolderModal extends Modal {
             this.done({ folder: this.folder, remember: this.remember });
             this.close();
           }),
-      )
-      .addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()));
+      );
+    const stop = this.prompt.stopLabel;
+    if (stop) {
+      buttons.addButton((button) => button.setButtonText(stop).onClick(() => {
+        this.answered = true;
+        this.done({ folder: this.prompt.folder, remember: false, stop: true });
+        this.close();
+      }));
+    }
+    buttons.addButton((button) => button.setButtonText(t("common_cancel")).onClick(() => this.close()));
   }
 
   override onClose(): void {

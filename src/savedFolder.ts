@@ -3,6 +3,9 @@
 
 const TOP_FOLDER = "/";
 
+export const validFolder = (folder: string): boolean =>
+  !folder || folder.split("/").every((part) => !!part.trim() && !part.trim().startsWith(".") && !/[\\:*?"<>|]/.test(part));
+
 const trimFolder = (value: string): string => value.trim().replace(/^\/+|\/+$/g, "");
 
 /** The folder a setting names: null when it names none, "" for the vault's top folder. */
